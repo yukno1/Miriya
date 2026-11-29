@@ -124,6 +124,8 @@ impl WgpuCore {
             materials: SlotTable::new(),
             textures: SlotTable::new(),
             default_material: None,
+            default_textures: None,
+            lights: Vec::new(),
             allocated: 0,
             timing,
             graph_dump: false,

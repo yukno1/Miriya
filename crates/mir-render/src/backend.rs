@@ -2,7 +2,7 @@
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::frame::{CameraFrame, DrawInstance};
+use crate::frame::{CameraFrame, DrawInstance, LightData};
 use crate::vulkan::VulkanCore;
 use crate::wgpu::WgpuCore;
 use crate::{
@@ -186,6 +186,14 @@ impl ActiveBackend {
             Self::Vulkan(core) => {
                 let _ = core.destroy_texture(handle);
             }
+        }
+    }
+
+    /// 同步本帧光照（M5 批次 B）：wgpu 写入 set 2；Vulkan 回退路径暂不使用新特性。
+    pub(crate) fn set_lights(&mut self, lights: &[LightData]) {
+        match self {
+            Self::Wgpu(core) => core.set_lights(lights),
+            Self::Vulkan(_) => {}
         }
     }
 

@@ -113,9 +113,10 @@ impl Importer for GltfMaterialImporter {
         let gltf = get_blob(bytes)?;
         let material = first_material(&gltf)
             .ok_or_else(|| AssetError::Decode("glTF 未包含 PBR 材质".to_string()))?;
-        report
-            .warnings
-            .push("材质纹理绑定留待 M5，本阶段只导入 PBR 参数".to_string());
+        report.warnings.push(
+            "只导入 PBR 参数；纹理句柄为运行时 GPU 资源，由渲染层/演示场景解析（批次 G）"
+                .to_string(),
+        );
         Ok(NativeAsset::Material(material))
     }
 }

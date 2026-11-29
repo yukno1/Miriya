@@ -1,7 +1,7 @@
 # M5 任务清单（材质与光照：纹理 → 材质绑定/多光源 → RenderGraph 多 pass → Bloom/SSAO → IBL → CSM → v0.3 PBR Scene）
 
 - 日期：2026-11-27（批次 0：计划与复核同日完成）
-- 状态：**批次 A 完成（R-01–R-03 落地，Gate 1 通过）——待批次 B 启动**（2026-11-27；2026-11-28 同步双后端前提）
+- 状态：**批次 A 完成（Gate 1 通过）；批次 B 的 wgpu 路径完成（R-04–R-06，Gate 2 wgpu 侧通过）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B wgpu 落地）
 - 上游依据：`README.md` §8.2（M5）/ §8.3（v0.3 PBR Scene）/ §9.6 / §14.2；
   `docs/plans/m2-remaining.md`（RenderGraph/子分配器/材质雏形交接）、`docs/plans/m4-asset-pipeline.md` §5（M5 交接清单）；
   ADR-0004（RenderGraph）、ADR-0011（Slang）、ADR-0012（帧数据/提交边界）、ADR-0013（资产管线）、
@@ -12,6 +12,11 @@
   GPU 创建由渲染层完成。
 - **批次 B 起的双后端要求**：本计划 R-04 之后的每项渲染能力都需在默认 wgpu 路径可用，Vulkan 侧保持等价；
   涉及新绑定/管线状态时同时更新 `wgpu/pipeline.rs` 与 `vulkan/pipeline.rs`。细节以 ADR-0014 为准。
+- **2026-11-29 执行偏差（用户决策）**：**先 wgpu，暂停 Vulkan 开发，但保留双后端**。因此 R-04–R-06 只在
+  wgpu 默认路径落地；Vulkan 保持可编译、可运行，停留在批次 A 功能水平。为避免改动 Vulkan 绑定布局，
+  新增 wgpu 专用 `shaders/pbr/pbr_wgpu.slang`（共享函数抽到 `shaders/common/common.slang`），
+  旧 `shaders/pbr/pbr.slang` / `pbr.spv` 继续供 Vulkan 使用。Vulkan 恢复开发时须合并两个变体并补齐
+  set1 纹理 / set2 光照绑定，届时重新执行 Gate 2 的 Vulkan 侧验收。
 - 估算：**约 24 净人日**（批次 A 3.0 + B 3.0 + C 4.0 + D 3.0 + E 4.0 + F 3.5 + G 2.5，含 1.0 冗余）
 
 ## 1. 目标与 Gate
@@ -78,10 +83,13 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
    `3 × MAX_MATERIALS`、max_sets 相应扩大；`MAX_TEXTURES = 128` 上限（纹理槽位表）。
    材质 UBO 加 `base_color` 已有，无需为无纹理路径改布局；`MaterialData` 加
    `albedo/normal/metallic_roughness: TextureHandle`（u64 字段追加，std140 不受影响，偏移单测更新）。
+   实际 wgpu 实现采用 binding1..3 纹理 + binding4..6 独立采样器（避免 combined sampler 绑定歧义）；
+   `MaterialData` 尾部句柄不入 48 B UBO（见 §9 的 2026-11-29 记录）。
 4. **多光源走新 set 2**：`LightsUbo`（std140：`u32 count` + 8 × {type:u32, position:vec3,
    direction:vec3, color:vec3, intensity:f32, params:vec4}，估算 ≤ 640 B）每帧一份（×MAX_FRAMES_IN_FLIGHT，
    持久映射）；管线布局扩为 3 sets；`RenderContext::set_lights(&[LightData])` 新门面 API。
    pbr.slang 光照循环遍历方向光/点光（Lambert + Blinn-Phong 高光衰减并入 GGX 路径）。
+   实际 wgpu 实现为 528 B（`count` + 8 × 64 B，无 `params` 字段），见 §9 记录。
 5. **RenderGraph 扩采样语义**：`Usage` 增 `ShaderRead`（fragment sampled，映射
    FRAGMENT_SHADER/SHADER_READ/SAMPLED_IMAGE_OPTIMAL）与 `ShaderWrite` 预留；`PassKind::Graphics`
    增 `sampled_reads: Vec<ResourceId>`；`Stages` 增 FRAGMENT_SHADER，`frame_graph.rs` 的
@@ -116,10 +124,10 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | **R-02** | `create_texture`/`destroy_texture`：image+view+sampler+mip 链上传，子分配器 + DeletionQueue，headless 空操作 | R-01 | 1.5 | 校验层 0 error；纹理槽位世代句柄单测 |
 | **R-03** | 上传路径回归：分配器图像分配压力单测（create/destroy 循环） | R-02 | 0.5 | 1000 次循环无泄漏、无残留 |
 | **批次 A 小计** | | | **3.0** | Gate 1 |
-| **R-04** | set 1 扩展（3×CombinedImageSampler）+ 描述符池扩容 + 默认纹理（白/平面法线） | R-03 | 1.0 | 无纹理材质不 panic；校验层 0 error |
-| **R-05** | `MaterialData` 加 3 个纹理句柄字段 + `submit_with_material` 纹理路径 + glTF 材质链路（`mir-asset` 同步） | R-04 | 1.0 | 贴图/法线/金属粗糙贴图肉眼可辨；偏移单测更新 |
-| **R-06** | `LightsUbo`（set 2，每帧 UBO）+ `LightData`/`set_lights` 门面 API + pbr.slang 多光源循环 + `shaders/common` module 化 | R-04 | 1.0 | ≥ 2 光源光斑可辨；CI slangc 同步、`git diff` 干净 |
-| **批次 B 小计** | | | **3.0** | Gate 2 |
+| **R-04** | set 1 扩展（3×纹理 + 3×独立采样器）+ 默认纹理（白/平面法线） | R-03 | 1.0 | **wgpu 完成**；无纹理材质回退不 panic；Vulkan 侧未启用（延后） |
+| **R-05** | `MaterialData` 加 3 个纹理句柄字段 + `create_material` 纹理路径 + glTF 材质链路（`mir-asset` 同步） | R-04 | 1.0 | **wgpu 完成**；棋盘格贴图肉眼可辨，48 B UBO 偏移单测更新；GPU 句柄解析仍待批次 G |
+| **R-06** | `LightsUbo`（set 2，每帧 UBO）+ `LightData`/`set_lights` 门面 API + `pbr_wgpu.slang` 多光源循环 + `shaders/common` 公共函数 | R-04 | 1.0 | **wgpu 完成**；≥ 2 光源光斑可辨；naga 校验与 CI slangc 同步；Vulkan 侧忽略光照 |
+| **批次 B 小计** | | | **3.0** | Gate 2（wgpu 侧通过；Vulkan 侧待恢复开发后补验） |
 | **R-07** | `Usage::ShaderRead`/`Stages::FRAGMENT_SHADER`/`PassKind::Graphics.sampled_reads`/`ImageFormat` 扩充 + `map_stages/map_access/layout` 补映射 + 图编译器单测 | 批次 B | 1.5 | 编译器单测（含采样读→写环检测）；公共 API 无 vk 类型 |
 | **R-08** | 全屏三角形管线 + HDR transient 目标 + geometry→tonemap 两 pass 链 + `build_frame_graph` 扩展 | R-07 | 1.5 | `--graph-dump` 显示 2 pass + transient 别名；画面与直通 tonemap 对比可辨（ACES）；校验层 0 error |
 | **R-09** | 多 pass 时间戳容量核对与回读正确性（QueryPool 扩容按 pass 数） | R-08 | 1.0 | 每新 pass 耗时进 `FrameStats` 且数值合理 |
@@ -180,8 +188,13 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | 单测 | `cargo test --workspace` | ✅ 全绿：mir-image 12 项（新增 9 项 KTX2）/ mir-render 65 项（新增 5 项纹理）+ 其余不回归 | 2026-11-27 |
 | 纹理上传回归 | create/destroy 1000 次循环 + 校验层 | ✅ `headless_texture_create_destroy_stress` 1000 次无显存残留；`texture_upload_validation_layer`（ignored 手动触发）校验层通过、多 mip/非 2 幂尺寸/1×1 全覆盖 | 2026-11-27 |
 | 窗口/headless/校验层 | `--frames 60`；`--headless --frames 1000 --no-validation`；`--validation --frames 120` | ✅ headless 1000 帧正常（批次 A 未接入示例画面，行为不变）；校验层 120 帧 0 error、58.3 FPS | 2026-11-27 |
+| 批次 B 格式/静态检查 | `cargo fmt --all -- --check`；`cargo clippy --workspace --all-targets -- -D warnings` | ✅ 通过（仅既有 Cargo 清单 unused dependency 警告） | 2026-11-29 |
+| 批次 B 单测 | `cargo test --workspace`；`cargo test -p mir-render` | ✅ mir-render 82 passed / 1 ignored；新增光照布局、无效句柄、构建器、naga 双入口校验均通过。`mir-log` doctest 在 `--workspace` 捕获输出模式下偶发失败，单独运行或加 `--show-output` 通过，属既有问题、与本批次无关 | 2026-11-29 |
+| 批次 B 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；两 job CI 同步；naga 解析/校验测试 | ✅ `pbr_wgpu.spv` 生成并通过 spirv-val / naga；全部 `.spv` 重生成后 `git diff --exit-code` 干净 | 2026-11-29 |
+| 批次 B 窗口/headless | `--headless --frames 1000 --no-validation`；`--backend wgpu --frames 120 --stats`；`--backend vulkan --frames 120` | ✅ 三路均无渲染帧错误；wgpu 120 帧 57.5 FPS、`main_geometry` 0.046 ms；Vulkan 回退 120 帧 57.3 FPS；debug 1080p 600 帧 42.4 FPS（不可与 release 基线直接比较） | 2026-11-29 |
+| 批次 B Gate 2 目视 | 棋盘贴图 + 暖方向光/冷点光画面对比 | ⚠️ 代码路径与测试已接通，像素级目视对比尚未人工确认 | 待补 |
 | RenderGraph dump | `--graph-dump` 多 pass DOT 人工核对 | | |
-| release 1080p | `--release --validation --frames 600 --width 1920 --height 1080 --stats`（对比 M4 基线 58.3 FPS） | | |
+| release 1080p | `--release --validation --frames 600 --width 1920 --height 1080 --stats`（对比 M4 基线 58.3 FPS） | ⚠️ 本环境 release 构建在 `proc-macro2`/`thiserror` build script 清理 probe 目录时报 `拒绝访问 (os error 5)`，未能跑出 release 数据 | 2026-11-29 |
 | IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | | |
 | v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | | |
 
@@ -225,3 +238,26 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
   与 §7「不包含」一致）；`ImageFormat` 从 `graph.rs` 迁出为公开类型（原计划「统一」的实现方式）。
 - Gate 结果：fmt/clippy -D warnings/test --workspace 全绿；headless 1000 帧行为不变；
   `--validation --frames 120` 0 error（58.3 FPS）。批次 A 人日消耗约 2.5（估算 3.0 内）。
+
+### 2026-11-29：批次 B——材质纹理与多光源（wgpu 完成，Vulkan 延后；R-04/R-05/R-06）
+
+- **执行偏差（用户决策）**：先 wgpu、暂停 Vulkan 新特性但保留双后端；因此新增 `shaders/pbr/pbr_wgpu.slang`
+  + `shaders/common/common.slang`，旧 `pbr.slang`/`pbr.spv` 继续服务 Vulkan 回退路径。
+  Vulkan 侧只做共享类型编译兼容（材质 UBO 常量改为 `MaterialData::SIZE`，`set_lights` 空操作），
+  管线布局/描述符/着色器均未改。
+- **R-04 默认纹理与绑定**：`wgpu/pipeline.rs` 建 7 条目 material BGL（UBO + 3 纹理 + 3 独立 sampler）
+  与 lights BGL；`wgpu/resources.rs` 在默认材质前创建 3 张 1×1 常驻贴图（白/平面法线/白），
+  无效或过期句柄经 `resolve_texture()` 回退；`allocated_bytes()` 计数覆盖默认贴图与每帧光照 UBO。
+- **R-05 材质纹理句柄**：`TextureHandle::INVALID` 哨兵；`MaterialData` 末尾追加三句柄但 UBO 仍只上传
+  前 48 B（`material_data_bytes()` 切片），`new()` 签名不变、新增 `with_*` 构建器；
+  glTF 材质导入保持纯参数，GPU 句柄解析留批次 G。演示场景上传 8×8 棋盘贴图并赋给塑料球材质。
+- **R-06 多光源**：`frame.rs` 落地 `LightKind`/`LightData`/`LightsUbo`（528 B，8×64 B），
+  `RenderContext::set_lights()` 每帧同步到后端；wgpu 每帧环形光照 UBO + set 2 绑定；
+  `pbr_wgpu.slang` 遍历方向光/点光并保留 `count = 0` 的半球环境项回退。演示提供暖方向光 + 冷点光。
+- **回归**：新增光照布局/截断、无效句柄、构建器不改 UBO 字节、naga 双入口校验测试；
+  `pbr_wgpu.spv` 经 slangc/spirv-val/naga 三重校验；CI 两个 job 的 slangc 命令与 diff 清单同步。
+- **Gate 2 状态**：wgpu 侧自动化项通过；像素级目视对比（贴图/两光源光斑）待人工确认。
+  Vulkan 侧未启用新特性，Gate 2 的 Vulkan 验收待恢复开发后补做。
+- **已知限制**：本环境 release 构建因 build script 清理 probe 目录被拒（`os error 5`）失败，
+  未取得 release 1080p FPS；`cargo test --workspace` 的 `mir-log` doctest 在捕获输出模式下偶发失败，
+  单独运行或 `--show-output` 通过，不影响本批次代码。

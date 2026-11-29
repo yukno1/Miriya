@@ -13,11 +13,12 @@ mod timing;
 
 use wgpu::{Adapter, Device, Instance, Queue, Surface, SurfaceConfiguration, Texture, TextureView};
 
+use crate::frame::LightData;
 use crate::resource_table::SlotTable;
 
 use frame::CameraFrameResources;
 use pipeline::PipelineResources;
-use resources::{GpuMaterial, GpuMesh, GpuTexture};
+use resources::{DefaultTextures, GpuMaterial, GpuMesh, GpuTexture};
 use timing::TimestampCapture;
 
 /// wgpu 核心对象；`Instance` 必须比 `Surface` / `Device` 活得更久。
@@ -40,6 +41,10 @@ pub(crate) struct WgpuCore {
     pub(crate) materials: SlotTable<GpuMaterial>,
     pub(crate) textures: SlotTable<GpuTexture>,
     pub(crate) default_material: Option<GpuMaterial>,
+    /// 无纹理材质的回退贴图（白 / 平面法线 / 白），M5 批次 B。
+    pub(crate) default_textures: Option<DefaultTextures>,
+    /// 本帧光照（M5 批次 B），由 `ActiveBackend::set_lights` 每帧同步。
+    pub(crate) lights: Vec<LightData>,
     /// 渲染器主动请求的字节数（buffer/texture/UBO/诊断缓冲）；不等于驱动实际分配量。
     pub(crate) allocated: u64,
     /// 设备支持时间戳且 period 有效时才存在。
@@ -80,6 +85,12 @@ impl WgpuCore {
 
     pub(crate) fn set_graph_dump(&mut self, enabled: bool) {
         self.graph_dump = enabled;
+    }
+
+    /// 缓存本帧光照；具体 UBO 写入在 `render_frame` 中完成。
+    pub(crate) fn set_lights(&mut self, lights: &[LightData]) {
+        self.lights.clear();
+        self.lights.extend_from_slice(lights);
     }
 
     /// 上一帧各 GPU pass 的耗时（毫秒）；不支持/未采集到时间戳时为空。

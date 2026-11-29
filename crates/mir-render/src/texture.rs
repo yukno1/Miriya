@@ -195,6 +195,11 @@ pub(crate) fn mip_level_count(width: u32, height: u32) -> usize {
 pub struct TextureHandle(u64);
 
 impl TextureHandle {
+    /// 无纹理哨兵句柄：槽位索引越界，任何槽位表查询都会返回 `None`。
+    ///
+    /// 材质默认用它表示「不采样贴图」，渲染层回退到内置默认纹理。
+    pub const INVALID: Self = Self(u64::MAX);
+
     pub(crate) fn from_parts(index: u32, generation: u32) -> Self {
         Self(((generation as u64) << 32) | index as u64)
     }
@@ -348,6 +353,26 @@ mod tests {
         assert_eq!(handle.generation(), 5);
         assert_ne!(handle, TextureHandle::from_parts(7, 6));
         assert_ne!(handle, TextureHandle::from_parts(8, 5));
+    }
+
+    #[test]
+    fn invalid_handle_never_aliases_a_real_slot() {
+        assert_ne!(TextureHandle::INVALID, TextureHandle::from_parts(0, 0));
+        assert_ne!(
+            TextureHandle::INVALID,
+            TextureHandle::from_parts(u32::MAX, u32::MAX - 1)
+        );
+        let mut table = crate::resource_table::SlotTable::new();
+        let (index, generation) = table.insert(1_u8);
+        assert!(table.get(index, generation).is_some());
+        assert!(
+            table
+                .get(
+                    TextureHandle::INVALID.index(),
+                    TextureHandle::INVALID.generation()
+                )
+                .is_none()
+        );
     }
 
     #[test]

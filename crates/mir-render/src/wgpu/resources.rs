@@ -9,7 +9,7 @@ use wgpu::{
     TextureViewDescriptor,
 };
 
-use crate::frame::CAMERA_UBO_SIZE;
+use crate::frame::{CAMERA_UBO_SIZE, LIGHTS_UBO_SIZE};
 use crate::material::{MAX_MATERIALS, MaterialData, MaterialHandle, material_data_bytes};
 use crate::mesh::{MeshData, MeshHandle, indices_as_bytes, vertices_as_bytes};
 use crate::texture::{ImageFormat, MAX_TEXTURES, TextureData, TextureHandle, mip_dimension};
@@ -31,13 +31,42 @@ pub(crate) struct GpuMaterial {
 }
 
 pub(crate) struct GpuTexture {
-    #[allow(dead_code)] // 当前 PBR 着色器绑定材质 UBO，纹理 binding 留待后续 pass。
     view: TextureView,
-    #[allow(dead_code)]
     sampler: Sampler,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // 持有 Texture 本体，确保 view/sampler 引用的图像不被提前释放。
     texture: Texture,
     bytes: u64,
+}
+
+/// 无纹理材质回退用的三张 1×1 贴图（M5 批次 B）。
+pub(crate) struct DefaultTextures {
+    pub(crate) albedo: GpuTexture,
+    pub(crate) normal: GpuTexture,
+    pub(crate) metallic_roughness: GpuTexture,
+}
+
+/// 创建一张 1×1 常驻默认贴图，并从槽位表取出所有权交给 `DefaultTextures`。
+fn take_default_texture(core: &mut WgpuCore, rgba: [u8; 4]) -> Result<GpuTexture, String> {
+    let data = TextureData::from_rgba8(1, 1, rgba.to_vec())
+        .map_err(|error| format!("默认纹理数据非法：{error}"))?;
+    let handle = core.create_texture(&data)?;
+    core.textures
+        .remove(handle.index(), handle.generation())
+        .ok_or_else(|| "默认纹理刚创建却无法从槽位表取出".to_string())
+}
+
+/// 解析材质纹理句柄：无效/过期句柄回退到对应的默认贴图。
+fn resolve_texture<'a>(
+    core: &'a WgpuCore,
+    handle: TextureHandle,
+    fallback: &'a GpuTexture,
+) -> (&'a TextureView, &'a Sampler) {
+    if handle != TextureHandle::INVALID
+        && let Some(texture) = core.textures.get(handle.index(), handle.generation())
+    {
+        return (&texture.view, &texture.sampler);
+    }
+    (&fallback.view, &fallback.sampler)
 }
 
 /// [`ImageFormat`] → `wgpu::TextureFormat`（与 Vulkan 侧格式集合一一对应）。
@@ -88,6 +117,21 @@ impl WgpuCore {
         true
     }
 
+    /// 建三张 1×1 默认贴图（白 / 平面法线 / 白），供无纹理材质回退。
+    ///
+    /// 必须在 `create_default_material()` 之前调用：材质 bind group 需要采样它们。
+    pub(crate) fn create_default_textures(&mut self) -> Result<(), String> {
+        let albedo = take_default_texture(self, [255, 255, 255, 255])?;
+        let normal = take_default_texture(self, [128, 128, 255, 255])?;
+        let metallic_roughness = take_default_texture(self, [255, 255, 255, 255])?;
+        self.default_textures = Some(DefaultTextures {
+            albedo,
+            normal,
+            metallic_roughness,
+        });
+        Ok(())
+    }
+
     pub(crate) fn create_material(
         &mut self,
         data: &MaterialData,
@@ -107,17 +151,52 @@ impl WgpuCore {
             contents: bytes,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
-        let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("wgpu material bind group"),
-            layout: &layout,
-            entries: &[BindGroupEntry {
+        let defaults = self
+            .default_textures
+            .as_ref()
+            .ok_or_else(|| "默认纹理尚未创建".to_string())?;
+        let (albedo_view, albedo_sampler) = resolve_texture(self, data.albedo, &defaults.albedo);
+        let (normal_view, normal_sampler) = resolve_texture(self, data.normal, &defaults.normal);
+        let (mr_view, mr_sampler) =
+            resolve_texture(self, data.metallic_roughness, &defaults.metallic_roughness);
+        let entries = vec![
+            BindGroupEntry {
                 binding: 0,
                 resource: BindingResource::Buffer(BufferBinding {
                     buffer: &buffer,
                     offset: 0,
                     size: None,
                 }),
-            }],
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(albedo_view),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(normal_view),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(mr_view),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(albedo_sampler),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::Sampler(normal_sampler),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::Sampler(mr_sampler),
+            },
+        ];
+        let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("wgpu material bind group"),
+            layout: &layout,
+            entries: &entries,
         });
         let size = bytes.len() as u64;
         self.track_alloc(size);
@@ -239,9 +318,14 @@ impl Drop for WgpuCore {
         if let Some(material) = self.default_material.take() {
             self.track_free(material.bytes);
         }
+        if let Some(defaults) = self.default_textures.take() {
+            self.track_free(defaults.albedo.bytes);
+            self.track_free(defaults.normal.bytes);
+            self.track_free(defaults.metallic_roughness.bytes);
+        }
         let frame_count = self.camera_frames.len() as u64;
         self.camera_frames.clear();
-        self.track_free(CAMERA_UBO_SIZE * frame_count);
+        self.track_free((CAMERA_UBO_SIZE + LIGHTS_UBO_SIZE as u64) * frame_count);
         if self.depth_bytes > 0 {
             self.track_free(self.depth_bytes);
             self.depth_bytes = 0;

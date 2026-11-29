@@ -21,7 +21,7 @@ mod vulkan;
 mod wgpu;
 
 pub use backend::{BackendKind, BackendPreference};
-pub use frame::{CameraFrame, InstanceData};
+pub use frame::{CameraFrame, InstanceData, LightData, LightKind};
 pub use geometry::{cube, sphere, torus};
 pub use material::{MaterialData, MaterialHandle};
 pub use mesh::{MeshData, MeshHandle, Vertex};
@@ -127,6 +127,8 @@ pub struct RenderContext {
     clear_color: [f32; 4],
     camera: CameraFrame,
     draws: Vec<frame::DrawInstance>,
+    /// 本帧光源（M5 批次 B）；空切片表示只使用环境项。
+    lights: Vec<LightData>,
     frame_error: Option<String>,
     validation: bool,
     /// 每帧把 RenderGraph 依赖图 dump 成 DOT 文件（批次 B R-05）。
@@ -147,6 +149,7 @@ impl RenderContext {
             clear_color: [0.0, 0.0, 0.0, 1.0],
             camera: CameraFrame::default(),
             draws: Vec::new(),
+            lights: Vec::new(),
             frame_error: None,
             validation: default_validation(),
             graph_dump: false,
@@ -321,6 +324,15 @@ impl RenderContext {
         self.camera = camera;
     }
 
+    /// 本帧光源（M5 批次 B，set 2 UBO）。
+    ///
+    /// 空切片回退到固定半球环境项；超过 8 个的光源会被渲染层截断。
+    /// Vulkan 回退路径当前忽略该数据（详见 ADR-0014 与 M5 计划 §9）。
+    pub fn set_lights(&mut self, lights: &[LightData]) {
+        self.lights.clear();
+        self.lights.extend_from_slice(lights);
+    }
+
     /// 提交一次绘制：网格句柄 + 实例数据（同一网格可提交多次）。
     ///
     /// 使用渲染层内置默认材质（白色 Lambert）；带材质的提交见 [`RenderContext::submit_with_material`]。
@@ -421,6 +433,8 @@ impl RenderContext {
             return;
         }
         if let Some(backend) = self.backend.as_mut() {
+            // 每帧同步光照：未调用 set_lights 时清空，避免沿用上一帧的数据。
+            backend.set_lights(&self.lights);
             if let Err(error) = backend.render_frame(
                 self.clear_color,
                 self.width,
@@ -440,12 +454,10 @@ impl RenderContext {
 mod tests {
     use super::*;
 
-    /// Spike/回归：wgpu 经 naga 消费现有 Slang→SPIR-V 产物（ADR-0014）。
-    #[test]
-    fn pbr_spirv_is_accepted_by_naga_with_both_entry_points() {
-        const SPIRV: &[u8] = include_bytes!("../../../shaders/pbr/pbr.spv");
-        let module = ::wgpu::naga::front::spv::parse_u8_slice(SPIRV, &Default::default())
-            .expect("naga 应能解析 pbr.spv");
+    /// 回归：wgpu 经 naga 消费 Slang→SPIR-V 产物（ADR-0011 / ADR-0014）。
+    fn assert_naga_accepts_spirv(spirv: &[u8], label: &str) {
+        let module = ::wgpu::naga::front::spv::parse_u8_slice(spirv, &Default::default())
+            .unwrap_or_else(|error| panic!("naga 应能解析 {label}: {error:?}"));
         let entries: Vec<_> = module
             .entry_points
             .iter()
@@ -458,7 +470,20 @@ mod tests {
             ::wgpu::naga::valid::Capabilities::all(),
         )
         .validate(&module)
-        .expect("naga 应能校验 pbr.spv");
+        .unwrap_or_else(|error| panic!("naga 应能校验 {label}: {error:?}"));
+    }
+
+    #[test]
+    fn pbr_spirv_is_accepted_by_naga_with_both_entry_points() {
+        assert_naga_accepts_spirv(include_bytes!("../../../shaders/pbr/pbr.spv"), "pbr.spv");
+    }
+
+    #[test]
+    fn pbr_wgpu_spirv_is_accepted_by_naga_with_both_entry_points() {
+        assert_naga_accepts_spirv(
+            include_bytes!("../../../shaders/pbr/pbr_wgpu.spv"),
+            "pbr_wgpu.spv",
+        );
     }
 
     #[test]

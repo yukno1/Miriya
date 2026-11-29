@@ -9,7 +9,7 @@ use super::VulkanCore;
 use super::buffer::DeletionEntry;
 
 /// 材质 UBO（set 1 / binding 0）：std140 布局的 [`MaterialData`]（R-11）。
-const MATERIAL_UBO_SIZE: u64 = std::mem::size_of::<MaterialData>() as u64;
+const MATERIAL_UBO_SIZE: u64 = MaterialData::SIZE as u64;
 
 /// 一个已就绪的 GPU 材质：参数 UBO（HOST_VISIBLE|COHERENT，dedicated 整块分配，
 /// 因为创建时要 map/unmap，不能与 staging 共享同一 DeviceMemory）+ set 1 描述符集。

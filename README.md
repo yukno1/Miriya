@@ -8,7 +8,7 @@
 | 项目信息 | 说明 |
 |---|---|
 | 上游基线 | Unreal Engine **5.8.4**（同机目录 `../UnrealEngine`，仅作行为参考） |
-| 当前阶段 | **M4 · 资产管线已达成**（M5 材质与光照计划已落盘 `docs/plans/m5-material-lighting.md`，批次 A–G 待执行） |
+| 当前阶段 | **M5 · 材质与光照进行中**（批次 A 完成；批次 B 的 wgpu 路径已落地，Vulkan 特性对齐暂停；批次 C–G 待执行） |
 | 目标平台 | **Windows x64**；Linux 接口保留，暂不发布 |
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
@@ -34,6 +34,8 @@
 >   Rust 语言特性。
 > - **2026-11-28**：渲染决策由第②条的“唯一 Vulkan 后端”更新为 **wgpu 首选、Vulkan 1.3 保留为回退/显式后端**
 >   （ADR-0014）；本文件其余段落描述当前状态，历史 ADR/RFC/已归档计划中的旧表述保留为当时的决策记录。
+> - **2026-11-29**：M5 批次 B 按「先 wgpu、暂停 Vulkan 新特性」推进：材质三张贴图绑定、默认贴图回退、
+>   set 2 多光源 UBO 落地在默认 wgpu 路径；Vulkan 回退路径保持批次 A 功能水平，双后端架构不变。
 >
 > 对应设计见 §1.3、§3.5、§4.2、§5.5–§5.7、§9.6、§9.9、§9.15。
 
@@ -1089,10 +1091,10 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 2. ECS 已由 `hecs` 门面承载：世代 `Entity`、Resource 与 Added/Changed 可用；`Schedule`/并行查询/变更过滤仍待 M7 接入。
 3. `mir-render` 已具备深度、网格、逐实例绘制、校验层、多帧在飞行、RenderGraph v0.5、单 `.spv` 多入口、
    持久化管线缓存、自研显存子分配器、材质系统、基础 PBR 与视锥剔除（M2 批次 A–F 全部完成）；
-   多光源/纹理采样/IBL 为 M5；GLB 网格/PBR 参数导入已在 M4 落地，但纹理绑定仍需 M5
-   （批次划分见 `docs/plans/m5-material-lighting.md`）。
-4. `mir-asset` 已完成错误化、异步加载与热重载；纹理 GPU 上传/采样仍待 M5
-   （KTX2 mip 元数据解析与 `create_texture` 在 M5 批次 A 落地），FLAC/FBX 导入留待后续。
+   wgpu 路径已完成 M5 批次 A/B 的纹理采样与多光源；Vulkan 回退路径暂停新特性、仍停留在批次 A 功能水平，
+   IBL/CSM/SSAO/Bloom 仍待 M5 批次 C–F（批次划分见 `docs/plans/m5-material-lighting.md`）。
+4. `mir-asset` 已完成错误化、异步加载与热重载；KTX2 mip 元数据解析与 `create_texture` 已在 M5 批次 A 落地，
+   GPU 纹理采样在 wgpu 路径可用；GLB 纹理引用到 GPU 句柄的解析留待批次 G，FLAC/FBX 导入留待后续。
 5. Git 仓库已初始化且已推送到 `origin/main`；本地工作区需随每次里程碑同步提交。
 6. DPI 缩放尚未处理；窗口尺寸仅以物理像素记录，未适配高 DPI 显示器。
 7. `vulkanalia` 已接入 `mir-render` 且校验层可用；.NET 11 宿主仍未接入；
@@ -1121,6 +1123,10 @@ cargo run --release -- --frames 600 --width 1920 --height 1080
 cargo run -- --headless --frames 1000 --no-validation
 cargo run -- --validation --frames 120
 
+# 双后端冒烟：M5 批次 B 的贴图/多光源只在 wgpu 路径可见；Vulkan 仍为批次 A 功能水平
+cargo run -- --backend wgpu --frames 120 --stats
+cargo run -- --backend vulkan --frames 120
+
 # M3 层级基准与场景 golden（跨 crate 集成测试）
 cargo bench -p mir-scene --bench hierarchy
 cargo test -p miriya-integration-tests
@@ -1139,13 +1145,18 @@ cargo run -p mir-vulkan-probe
 slangc shaders/hello/triangle.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -o shaders/hello/triangle.spv
 slangc shaders/cube/cube.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -o shaders/cube/cube.spv
 slangc shaders/pbr/pbr.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -o shaders/pbr/pbr.spv
+# wgpu 专用变体（M5 批次 B）；include 路径需 -I shaders
+slangc shaders/pbr/pbr_wgpu.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/pbr/pbr_wgpu.spv
 spirv-val shaders/hello/triangle.spv
 spirv-val shaders/cube/cube.spv
 spirv-val shaders/pbr/pbr.spv
+spirv-val shaders/pbr/pbr_wgpu.spv
 ```
 
-`cargo check --workspace`、`cargo test --workspace`、`cargo fmt --all -- --check` 与
+`cargo check --workspace`、`cargo fmt --all -- --check` 与
 `cargo clippy --workspace --all-targets -- -D warnings` 当前通过（仅 Cargo 清单有既有 unused dependency 警告）；
+`cargo test --workspace` 的单元/集成测试全绿，但 `mir-log` doctest 在捕获输出模式下偶发失败
+（单独运行或加 `--show-output` 通过，属既有问题，详见 `docs/plans/m5-material-lighting.md` §8）；
 窗口由 winit 创建，关闭窗口或按 Esc 均通过 `request_exit` 退出；`Engine::run_headless` 不创建事件循环。
 v0.2 Gate 结果与 release 构建中发现并修复的悬垂指针问题见 `docs/plans/v0.2-cube.md` §9/§10。
 M8 起还需要 .NET 11 SDK 编译 C# 脚本。
@@ -1169,8 +1180,12 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **wgpu 首选双后端（2026-11-28）**：`mir-render` 默认 `wgpu → Vulkan` 自动回退，`--backend` 可强制指定；
   共享帧契约/世代槽位/RenderGraph 声明；wgpu 支持窗口/headless、资源上传与 GPU pass 时间戳
   （适配器支持时）。决策与验收见 ADR-0014。
-- [x] **M5 批次 A（纹理基础设施）**已完成；批次 B（材质纹理绑定 + 多光源）待启动，计划见
-      `docs/plans/m5-material-lighting.md`（需按 ADR-0014 补充 wgpu 侧对等实现）。
+- [x] **M5 批次 A（纹理基础设施）**已完成（KTX2 mip 解析、`create_texture`、生成句柄与压力测试）。
+- [x] **M5 批次 B（wgpu 路径）**：set 1 增加 albedo/normal/metallic-roughness 三张贴图及独立采样器、
+      内置 1×1 默认贴图回退；set 2 新增每帧光照 UBO（`LightData` / `set_lights`，最多 8 盏方向光/点光）；
+      wgpu 使用专用 `pbr_wgpu.slang` 变体。Vulkan 回退路径**暂停新特性**，继续使用旧 `pbr.spv`，
+      保持批次 A 之前的画面与功能；详见 `docs/plans/m5-material-lighting.md` §9。
+- [ ] **M5 批次 C–G**：RenderGraph 多 pass（HDR/SSAO/Bloom/色调映射）、IBL、CSM、glTF 场景与 Gate 验收。
 - [ ] **M5–M13**：按 §8.2 依次推进光照、物理接口胶水、游戏框架、C# 脚本、音频、动画、UI、编辑器与打包。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 

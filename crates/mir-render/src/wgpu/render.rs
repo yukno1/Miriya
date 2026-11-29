@@ -83,7 +83,9 @@ impl WgpuCore {
             timing.poll_results(&device);
         }
 
+        let lights = self.lights.clone();
         self.write_camera(camera);
+        self.write_lights(&lights);
         let view = surface_texture
             .texture
             .create_view(&TextureViewDescriptor::default());
@@ -99,6 +101,9 @@ impl WgpuCore {
             .pipeline
             .clone();
         let camera_bind_group = self.camera_frames[self.frame_index].bind_group.clone();
+        let light_bind_group = self.camera_frames[self.frame_index]
+            .light_bind_group
+            .clone();
         let clear = Color {
             r: f64::from(clear_color[0]),
             g: f64::from(clear_color[1]),
@@ -149,6 +154,7 @@ impl WgpuCore {
                     });
                     pass.set_pipeline(&pipeline);
                     pass.set_bind_group(0, &camera_bind_group, &[]);
+                    pass.set_bind_group(2, &light_bind_group, &[]);
                     for draw in draws {
                         let Some(mesh) = self.meshes.get(draw.mesh.index(), draw.mesh.generation())
                         else {

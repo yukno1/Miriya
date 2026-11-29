@@ -34,6 +34,81 @@ pub(crate) fn push_constant_bytes(pc: &PushConstants) -> &[u8] {
     }
 }
 
+/// 单帧光源上限（set 2 UBO 数组长度，两后端共享）。
+pub(crate) const MAX_LIGHTS: usize = 8;
+/// 单个光源在 std140 中的步长：type/pad 16 B + direction 16 B + position 16 B + color/intensity 16 B。
+pub(crate) const LIGHT_STRIDE: usize = 64;
+/// 光照 UBO 总长：`count` + 3×f32 pad + `MAX_LIGHTS × LIGHT_STRIDE`。
+pub(crate) const LIGHTS_UBO_SIZE: usize = 16 + MAX_LIGHTS * LIGHT_STRIDE;
+
+/// 光源类型（与 Slang `LightsUbo::type` 的取值一一对应）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LightKind {
+    /// 方向光：使用 `direction`（世界系，指向光源），忽略 `position`。
+    Directional = 0,
+    /// 点光：使用 `position`，`direction` 忽略。
+    Point = 1,
+}
+
+/// 单个光源的纯数据描述（世界坐标，单位厘米，ADR-0003）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightData {
+    pub kind: LightKind,
+    /// 指向光源的世界系方向；方向光使用。
+    pub direction: [f32; 3],
+    /// 点光世界坐标。
+    pub position: [f32; 3],
+    /// 线性空间光色。
+    pub color: [f32; 3],
+    /// 光强。
+    pub intensity: f32,
+}
+
+impl Default for LightData {
+    /// 保持 M2 阶段 pbr.slang 中的单方向光外观。
+    fn default() -> Self {
+        Self {
+            kind: LightKind::Directional,
+            direction: [0.30, -0.40, 0.86],
+            position: [0.0; 3],
+            color: [3.2, 3.0, 2.8],
+            intensity: 1.0,
+        }
+    }
+}
+
+/// 把本帧光照写入 set 2 UBO 的 std140 字节布局。
+///
+/// 布局：`count:u32 @0` + pad @4..16；每光源 `type:u32 @base+0` + pad @base+4..16、
+/// `direction:vec3 @base+16`、`position:vec3 @base+32`、`color:vec3 @base+48`、
+/// `intensity:f32 @base+60`。超出 [`MAX_LIGHTS`] 的光源被静默截断。
+pub(crate) fn lights_ubo_bytes(lights: &[LightData]) -> [u8; LIGHTS_UBO_SIZE] {
+    fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+    fn write_f32(bytes: &mut [u8], offset: usize, value: f32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+    fn write_vec3(bytes: &mut [u8], offset: usize, value: [f32; 3]) {
+        for (axis, component) in value.into_iter().enumerate() {
+            write_f32(bytes, offset + axis * 4, component);
+        }
+    }
+
+    let mut bytes = [0_u8; LIGHTS_UBO_SIZE];
+    write_u32(&mut bytes, 0, lights.len().min(MAX_LIGHTS) as u32);
+    for (slot, light) in lights.iter().take(MAX_LIGHTS).enumerate() {
+        let base = 16 + slot * LIGHT_STRIDE;
+        write_u32(&mut bytes, base, light.kind as u32);
+        write_vec3(&mut bytes, base + 16, light.direction);
+        write_vec3(&mut bytes, base + 32, light.position);
+        write_vec3(&mut bytes, base + 48, light.color);
+        write_f32(&mut bytes, base + 60, light.intensity);
+    }
+    bytes
+}
+
 /// 相机帧数据。
 ///
 /// R-12 起 PBR 高光需要相机世界位置（视线方向 `V = normalize(camera_position - world_pos)`）；
@@ -103,5 +178,39 @@ mod tests {
         let instance = InstanceData::default();
         assert_eq!(instance.model, Mat4::IDENTITY);
         assert_eq!(instance.tint, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn lights_ubo_layout_matches_std140() {
+        assert_eq!(LIGHT_STRIDE, 64);
+        assert_eq!(LIGHTS_UBO_SIZE, 528);
+        let light = LightData {
+            kind: LightKind::Point,
+            position: [10.0, 20.0, 30.0],
+            intensity: 2.5,
+            ..LightData::default()
+        };
+        let bytes = lights_ubo_bytes(&[light]);
+        assert_eq!(u32::from_ne_bytes(bytes[0..4].try_into().unwrap()), 1);
+        assert_eq!(
+            f32::from_ne_bytes(bytes[36..40].try_into().unwrap()),
+            light.direction[1]
+        );
+        assert_eq!(
+            f32::from_ne_bytes(bytes[48..52].try_into().unwrap()),
+            light.position[0]
+        );
+        assert_eq!(
+            f32::from_ne_bytes(bytes[76..80].try_into().unwrap()),
+            light.intensity
+        );
+        assert_eq!(bytes[16 + LIGHT_STRIDE], 0, "第二槽位应为空");
+    }
+
+    #[test]
+    fn lights_ubo_truncates_to_max_lights() {
+        let lights = vec![LightData::default(); MAX_LIGHTS + 3];
+        let bytes = lights_ubo_bytes(&lights);
+        assert_eq!(u32::from_ne_bytes(bytes[0..4].try_into().unwrap()), 8);
     }
 }

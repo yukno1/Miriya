@@ -1,27 +1,34 @@
-//! wgpu 每帧相机 UBO 与 bind group（2 帧环形复用，同步由 wgpu 管理）。
+//! wgpu 每帧相机/光照 UBO 与 bind group（2 帧环形复用，同步由 wgpu 管理）。
 
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindingResource, Buffer, BufferBinding,
     BufferDescriptor, BufferUsages,
 };
 
-use crate::frame::{CAMERA_UBO_SIZE, CameraFrame, MAX_FRAMES_IN_FLIGHT};
+use crate::frame::{
+    CAMERA_UBO_SIZE, CameraFrame, LIGHTS_UBO_SIZE, LightData, MAX_FRAMES_IN_FLIGHT,
+    lights_ubo_bytes,
+};
 
 use super::WgpuCore;
 
 pub(crate) struct CameraFrameResources {
     pub(crate) buffer: Buffer,
     pub(crate) bind_group: BindGroup,
+    /// set 2 光照 UBO（M5 批次 B）。
+    pub(crate) light_buffer: Buffer,
+    pub(crate) light_bind_group: BindGroup,
 }
 
 impl WgpuCore {
     pub(crate) fn init_frame_resources(&mut self) -> Result<(), String> {
-        let layout = self
-            .pipeline
-            .as_ref()
-            .ok_or_else(|| "管线尚未初始化".to_string())?
-            .camera_bgl
-            .clone();
+        let (camera_bgl, lights_bgl) = {
+            let resources = self
+                .pipeline
+                .as_ref()
+                .ok_or_else(|| "管线尚未初始化".to_string())?;
+            (resources.camera_bgl.clone(), resources.lights_bgl.clone())
+        };
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
             let buffer = self.device.create_buffer(&BufferDescriptor {
                 label: Some("wgpu camera ubo"),
@@ -31,7 +38,7 @@ impl WgpuCore {
             });
             let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("wgpu camera bind group"),
-                layout: &layout,
+                layout: &camera_bgl,
                 entries: &[BindGroupEntry {
                     binding: 0,
                     resource: BindingResource::Buffer(BufferBinding {
@@ -42,8 +49,32 @@ impl WgpuCore {
                 }],
             });
             self.track_alloc(CAMERA_UBO_SIZE);
-            self.camera_frames
-                .push(CameraFrameResources { buffer, bind_group });
+
+            let light_buffer = self.device.create_buffer(&BufferDescriptor {
+                label: Some("wgpu lights ubo"),
+                size: LIGHTS_UBO_SIZE as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let light_bind_group = self.device.create_bind_group(&BindGroupDescriptor {
+                label: Some("wgpu lights bind group"),
+                layout: &lights_bgl,
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: &light_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                }],
+            });
+            self.track_alloc(LIGHTS_UBO_SIZE as u64);
+            self.camera_frames.push(CameraFrameResources {
+                buffer,
+                bind_group,
+                light_buffer,
+                light_bind_group,
+            });
         }
         Ok(())
     }
@@ -59,5 +90,12 @@ impl WgpuCore {
         };
         let buffer = &self.camera_frames[self.frame_index].buffer;
         self.queue.write_buffer(buffer, 0, bytes);
+    }
+
+    /// 写入当前帧光照 UBO（M5 批次 B）：count + 最多 8 个 64 B 光源记录。
+    pub(crate) fn write_lights(&mut self, lights: &[LightData]) {
+        let bytes = lights_ubo_bytes(lights);
+        let buffer = &self.camera_frames[self.frame_index].light_buffer;
+        self.queue.write_buffer(buffer, 0, &bytes);
     }
 }

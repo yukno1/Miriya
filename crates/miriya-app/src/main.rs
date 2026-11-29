@@ -8,7 +8,8 @@ use miriya_engine::math::interop::{
 };
 use miriya_engine::math::{Aabb, Frustum, Quat, Transform, Vec2, Vec3};
 use miriya_engine::render::{
-    BackendPreference, CameraFrame, InstanceData, MaterialData, MaterialHandle, MeshHandle,
+    BackendPreference, CameraFrame, InstanceData, LightData, LightKind, MaterialData,
+    MaterialHandle, MeshHandle, TextureData, TextureHandle,
 };
 use miriya_engine::scene::{
     ActorId, Camera, CameraController, CameraInput, Level, WorldTransforms,
@@ -38,6 +39,9 @@ struct Game {
     /// 材质句柄（R-12：metallic/roughness 梯度 + 金圆环 + 自发光球），惰性创建。
     materials: Vec<MaterialHandle>,
     materials_failed: bool,
+    /// 演示棋盘贴图（M5 批次 B 可见验证）：渲染初始化后惰性上传。
+    demo_texture: Option<TextureHandle>,
+    demo_texture_failed: bool,
     /// 自由飞行相机与控制器（输入无关，便于 headless 验证）。
     camera: Camera,
     camera_controller: CameraController,
@@ -139,6 +143,8 @@ impl Game {
             mesh_failed: false,
             materials: Vec::new(),
             materials_failed: false,
+            demo_texture: None,
+            demo_texture_failed: false,
             camera,
             camera_controller: CameraController::default(),
             looking: false,
@@ -150,11 +156,41 @@ impl Game {
         }
     }
 
+    /// 惰性上传 8×8 棋盘贴图，供一个演示材质验证采样路径（M5 批次 B）。
+    fn ensure_demo_texture(&mut self, ctx: &mut EngineContext) {
+        if self.demo_texture.is_some() || self.demo_texture_failed {
+            return;
+        }
+        let mut rgba = Vec::with_capacity(8 * 8 * 4);
+        for y in 0..8 {
+            for x in 0..8 {
+                let shade = if (x + y) % 2 == 0 { 245 } else { 25 };
+                rgba.extend_from_slice(&[shade, shade, shade, 255]);
+            }
+        }
+        let data = match TextureData::from_rgba8(8, 8, rgba) {
+            Ok(data) => data,
+            Err(error) => {
+                eprintln!("演示纹理数据非法：{error}");
+                self.demo_texture_failed = true;
+                return;
+            }
+        };
+        match ctx.renderer.create_texture(&data) {
+            Ok(handle) => self.demo_texture = Some(handle),
+            Err(error) => {
+                eprintln!("演示纹理上传失败：{error}");
+                self.demo_texture_failed = true;
+            }
+        }
+    }
+
     /// 惰性创建全部材质（顺序与 `props` 的材质下标对应）。
     fn ensure_materials(&mut self, ctx: &mut EngineContext) {
         if !self.materials.is_empty() || self.materials_failed {
             return;
         }
+        self.ensure_demo_texture(ctx);
         let mut list = Vec::with_capacity(11);
         // 阵列立方体：metallic 列向 0→1、roughness 行向 0.15→1（8 个，中心留给圆环）。
         for (row, x) in [-3.0_f32, 0.0, 3.0].into_iter().enumerate() {
@@ -187,6 +223,13 @@ impl Game {
             0.5,
             [0.1, 0.45, 0.4],
         ));
+
+        // 下标 9 是粗糙塑料球：贴上棋盘格后纹理效果肉眼可辨；其余材质验证默认纹理回退。
+        if let Some(handle) = self.demo_texture
+            && let Some(data) = list.get_mut(9)
+        {
+            *data = data.with_albedo(handle);
+        }
 
         for data in &list {
             match ctx.renderer.create_material(data) {
@@ -309,6 +352,19 @@ impl AppState for Game {
                 WorldTransforms::default()
             }
         };
+
+        // M5 批次 B：暖方向光 + 冷点光，验证 set 2 光照 UBO 的多光源效果。
+        // Vulkan 回退路径会忽略这两盏灯（详见 M5 计划 §9）。
+        ctx.renderer.set_lights(&[
+            LightData::default(),
+            LightData {
+                kind: LightKind::Point,
+                direction: [0.0; 3],
+                position: mvec_to_cm(Vec3::new(3.0, -2.0, 4.0)).to_array(),
+                color: [0.6, 1.2, 3.0],
+                intensity: 4.0,
+            },
+        ]);
 
         ctx.renderer.begin_frame([0.02, 0.02, 0.04, 1.0]);
 
