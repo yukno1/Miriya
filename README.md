@@ -8,7 +8,7 @@
 | 项目信息 | 说明 |
 |---|---|
 | 上游基线 | Unreal Engine **5.8.4**（同机目录 `../UnrealEngine`，仅作行为参考） |
-| 当前阶段 | **M5 · 材质与光照进行中**（批次 A 完成；批次 B 的 wgpu 路径已落地，Vulkan 特性对齐暂停；批次 C–G 待执行） |
+| 当前阶段 | **M5 · 材质与光照进行中**（批次 A–C 的 wgpu 路径已落地，Vulkan 特性对齐暂停；批次 D–G 待执行） |
 | 目标平台 | **Windows x64**；Linux 接口保留，暂不发布 |
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
@@ -36,6 +36,8 @@
 >   （ADR-0014）；本文件其余段落描述当前状态，历史 ADR/RFC/已归档计划中的旧表述保留为当时的决策记录。
 > - **2026-11-29**：M5 批次 B 按「先 wgpu、暂停 Vulkan 新特性」推进：材质三张贴图绑定、默认贴图回退、
 >   set 2 多光源 UBO 落地在默认 wgpu 路径；Vulkan 回退路径保持批次 A 功能水平，双后端架构不变。
+> - **2026-11-29（批次 C）**：wgpu 默认路径接入 `geometry(HDR) → tonemap → swapchain` 两 pass 链，
+>   RenderGraph 增加采样读语义；Vulkan 回退路径仍维持批次 A 功能水平。
 >
 > 对应设计见 §1.3、§3.5、§4.2、§5.5–§5.7、§9.6、§9.9、§9.15。
 
@@ -1084,6 +1086,10 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
   `.miasset` 分块 zstd 容器、GLB/PNG/KTX2/WAV/OGG 导入、`notify` 热重载与 `miriya-cli cook`。
   示例通过 `demo/tone.miasset` 验证异步资产路径并保留程序化回退；1 GB 冷加载单次 poll 最大 10.174 ms，
   热重载 ≤ 200 ms，release 1080p 600 帧 58.3 FPS、校验层 0 error；详见 `docs/plans/m4-asset-pipeline.md`。
+- [x] **M5 批次 C（wgpu 路径）**：RenderGraph 增加采样读语义（`Usage::ShaderRead` / `Stages::FRAGMENT_SHADER` /
+  `ShaderReadOnly`）与 `PassKind::Graphics.sampled_reads`；wgpu 几何 pass 写入 transient HDR 目标，
+  `tonemap` pass 采样后经 ACES 输出到 swapchain；`--graph-dump` 显示两 pass 与别名，`--stats` 分别上报两条 pass 耗时。
+  Vulkan 回退路径保持批次 A 功能水平；详见 `docs/plans/m5-material-lighting.md` §9。
 
 ### 14.2 已知问题（按里程碑优先修复）
 
@@ -1091,8 +1097,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 2. ECS 已由 `hecs` 门面承载：世代 `Entity`、Resource 与 Added/Changed 可用；`Schedule`/并行查询/变更过滤仍待 M7 接入。
 3. `mir-render` 已具备深度、网格、逐实例绘制、校验层、多帧在飞行、RenderGraph v0.5、单 `.spv` 多入口、
    持久化管线缓存、自研显存子分配器、材质系统、基础 PBR 与视锥剔除（M2 批次 A–F 全部完成）；
-   wgpu 路径已完成 M5 批次 A/B 的纹理采样与多光源；Vulkan 回退路径暂停新特性、仍停留在批次 A 功能水平，
-   IBL/CSM/SSAO/Bloom 仍待 M5 批次 C–F（批次划分见 `docs/plans/m5-material-lighting.md`）。
+   wgpu 路径已完成 M5 批次 A–C 的纹理采样、多光源与 HDR/ACES 两 pass 链；Vulkan 回退路径暂停新特性、
+   仍停留在批次 A 功能水平，IBL/CSM/SSAO/Bloom 仍待 M5 批次 D–F（批次划分见 `docs/plans/m5-material-lighting.md`）。
 4. `mir-asset` 已完成错误化、异步加载与热重载；KTX2 mip 元数据解析与 `create_texture` 已在 M5 批次 A 落地，
    GPU 纹理采样在 wgpu 路径可用；GLB 纹理引用到 GPU 句柄的解析留待批次 G，FLAC/FBX 导入留待后续。
 5. Git 仓库已初始化且已推送到 `origin/main`；本地工作区需随每次里程碑同步提交。
@@ -1147,10 +1153,13 @@ slangc shaders/cube/cube.slang -profile glsl_450 -target spirv -fvk-use-entrypoi
 slangc shaders/pbr/pbr.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -o shaders/pbr/pbr.spv
 # wgpu 专用变体（M5 批次 B）；include 路径需 -I shaders
 slangc shaders/pbr/pbr_wgpu.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/pbr/pbr_wgpu.spv
+# wgpu 专用 tonemap（M5 批次 C）
+slangc shaders/post/tonemap.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/tonemap.spv
 spirv-val shaders/hello/triangle.spv
 spirv-val shaders/cube/cube.spv
 spirv-val shaders/pbr/pbr.spv
 spirv-val shaders/pbr/pbr_wgpu.spv
+spirv-val shaders/post/tonemap.spv
 ```
 
 `cargo check --workspace`、`cargo fmt --all -- --check` 与
@@ -1185,7 +1194,9 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
       内置 1×1 默认贴图回退；set 2 新增每帧光照 UBO（`LightData` / `set_lights`，最多 8 盏方向光/点光）；
       wgpu 使用专用 `pbr_wgpu.slang` 变体。Vulkan 回退路径**暂停新特性**，继续使用旧 `pbr.spv`，
       保持批次 A 之前的画面与功能；详见 `docs/plans/m5-material-lighting.md` §9。
-- [ ] **M5 批次 C–G**：RenderGraph 多 pass（HDR/SSAO/Bloom/色调映射）、IBL、CSM、glTF 场景与 Gate 验收。
+- [x] **M5 批次 C（wgpu 路径）**：HDR transient + ACES tonemap 两 pass、RenderGraph 采样读语义与每 pass 时间戳；
+      Vulkan 回退路径未启用新 pass，详见 `docs/plans/m5-material-lighting.md` §9。
+- [ ] **M5 批次 D–G**：SSAO/Bloom、IBL、CSM、glTF 场景接入与 Gate 验收。
 - [ ] **M5–M13**：按 §8.2 依次推进光照、物理接口胶水、游戏框架、C# 脚本、音频、动画、UI、编辑器与打包。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 

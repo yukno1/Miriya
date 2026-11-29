@@ -487,6 +487,14 @@ mod tests {
     }
 
     #[test]
+    fn tonemap_spirv_is_accepted_by_naga_with_both_entry_points() {
+        assert_naga_accepts_spirv(
+            include_bytes!("../../../shaders/post/tonemap.spv"),
+            "tonemap.spv",
+        );
+    }
+
+    #[test]
     fn new_context_is_uninitialized() {
         let context = RenderContext::new(1280, 720);
         assert!(!context.is_initialized());

@@ -35,7 +35,7 @@ impl WgpuCore {
             self.resize(width, height)?;
         }
 
-        let frame_graph = graph::build_frame_graph(draws);
+        let frame_graph = graph::build_frame_graph_hdr(draws);
         let compiled = frame_graph
             .compile()
             .map_err(|error| format!("RenderGraph 编译失败：{error}"))?;
@@ -94,11 +94,26 @@ impl WgpuCore {
             .as_ref()
             .ok_or_else(|| "深度资源未初始化".to_string())?
             .clone();
-        let pipeline = self
-            .pipeline
+        let (hdr_pipeline, tonemap_pipeline, fullscreen_vbo) = {
+            let resources = self
+                .pipeline
+                .as_ref()
+                .ok_or_else(|| "管线未初始化".to_string())?;
+            (
+                resources.hdr_pipeline.clone(),
+                resources.tonemap_pipeline.clone(),
+                resources.fullscreen_vbo.clone(),
+            )
+        };
+        let hdr_view = self
+            .hdr_view
             .as_ref()
-            .ok_or_else(|| "管线未初始化".to_string())?
-            .pipeline
+            .ok_or_else(|| "HDR 渲染目标未初始化".to_string())?
+            .clone();
+        let hdr_bind_group = self
+            .hdr_bind_group
+            .as_ref()
+            .ok_or_else(|| "HDR bind group 未初始化".to_string())?
             .clone();
         let camera_bind_group = self.camera_frames[self.frame_index].bind_group.clone();
         let light_bind_group = self.camera_frames[self.frame_index]
@@ -126,9 +141,10 @@ impl WgpuCore {
                 None
             };
             match &pass_desc.kind {
-                graph::PassKind::Graphics { .. } => {
+                // 几何 pass：写入 HDR transient 目标（M5 批次 C）。
+                graph::PassKind::Graphics { sampled_reads, .. } if sampled_reads.is_empty() => {
                     let color = RenderPassColorAttachment {
-                        view: &view,
+                        view: &hdr_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
@@ -145,14 +161,14 @@ impl WgpuCore {
                         stencil_ops: None,
                     };
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                        label: Some("main_geometry"),
+                        label: Some(&pass_desc.name),
                         color_attachments: &[Some(color)],
                         depth_stencil_attachment: Some(depth),
                         timestamp_writes,
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    pass.set_pipeline(&pipeline);
+                    pass.set_pipeline(&hdr_pipeline);
                     pass.set_bind_group(0, &camera_bind_group, &[]);
                     pass.set_bind_group(2, &light_bind_group, &[]);
                     for draw in draws {
@@ -180,6 +196,35 @@ impl WgpuCore {
                         pass.set_index_buffer(mesh.index_buffer.slice(..), IndexFormat::Uint32);
                         pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     }
+                }
+                // 后处理 pass：全屏三角形采样 HDR → ACES → swapchain。
+                graph::PassKind::Graphics { .. } => {
+                    let color = RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color {
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 1.0,
+                            }),
+                            store: StoreOp::Store,
+                        },
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some(&pass_desc.name),
+                        color_attachments: &[Some(color)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&tonemap_pipeline);
+                    pass.set_bind_group(0, &hdr_bind_group, &[]);
+                    pass.set_vertex_buffer(0, fullscreen_vbo.slice(..));
+                    pass.draw(0..3, 0..1);
                 }
                 // 每帧图内不含 transfer pass；资源上传走 device.queue 的同步路径。
                 graph::PassKind::Transfer { .. } => {}

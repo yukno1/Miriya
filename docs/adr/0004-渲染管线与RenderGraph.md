@@ -19,6 +19,11 @@
    > Kahn 拓扑排序 + 逐资源布局追踪自动生成 synchronization2 barrier、transient 别名、
    > `vkCmdWriteTimestamp2` pass 耗时进 `FrameStats`、`--graph-dump` 输出 DOT；
    > v0.2 的 3 处每帧手写 barrier 已全部由图编译器接管。
+   > 追记（2026-11-29，M5 批次 C）：新增采样读语义 `Usage::ShaderRead` / `Stages::FRAGMENT_SHADER` /
+   > `ImageLayout::ShaderReadOnly` 与 `PassKind::Graphics.sampled_reads`；wgpu 路径通过
+   > `build_frame_graph_hdr()` 声明 `geometry(HDR transient) → tonemap → swapchain` 两 pass，
+   > DOT 同步显示采样边、布局转换与 transient 别名。Vulkan 回退路径仍走原单 pass 图（新特性暂停开发）。
+   > 色调映射输出为线性 ACES 值，依赖 sRGB surface 的硬件 OETF，不做手动 gamma（避免双重转换）。
 3. **数据解耦**：`extract` 阶段把 ECS 转成纯帧数据（相机、光源、实例、材质），`mir-render` 不访问 ECS、不依赖 `mir-scene`。
 4. **Vulkan 1.3 特性**：dynamic rendering、synchronization2、timeline semaphore、descriptor indexing；
    自研显存子分配器（块/池/延迟回收），不引入 `ash`/VMA 之外的第三方 RHI。

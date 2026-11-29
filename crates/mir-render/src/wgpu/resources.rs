@@ -121,6 +121,9 @@ impl WgpuCore {
     ///
     /// 必须在 `create_default_material()` 之前调用：材质 bind group 需要采样它们。
     pub(crate) fn create_default_textures(&mut self) -> Result<(), String> {
+        if self.default_textures.is_some() {
+            return Ok(());
+        }
         let albedo = take_default_texture(self, [255, 255, 255, 255])?;
         let normal = take_default_texture(self, [128, 128, 255, 255])?;
         let metallic_roughness = take_default_texture(self, [255, 255, 255, 255])?;
@@ -209,6 +212,11 @@ impl WgpuCore {
     }
 
     pub(crate) fn create_default_material(&mut self) -> Result<(), String> {
+        // init_pipeline 在 surface 格式变化时会重跑，材质 bind group 绑定的是旧 BGL，
+        // 必须按新布局重建；先释放旧缓冲以维持 allocated_bytes 守恒。
+        if let Some(old) = self.default_material.take() {
+            self.track_free(old.bytes);
+        }
         let handle = self.create_material(&MaterialData::default())?;
         self.default_material = Some(
             self.materials
@@ -329,6 +337,10 @@ impl Drop for WgpuCore {
         if self.depth_bytes > 0 {
             self.track_free(self.depth_bytes);
             self.depth_bytes = 0;
+        }
+        if self.hdr_bytes > 0 {
+            self.track_free(self.hdr_bytes);
+            self.hdr_bytes = 0;
         }
         if let Some(timing) = &self.timing {
             self.track_free(timing.allocated_bytes());

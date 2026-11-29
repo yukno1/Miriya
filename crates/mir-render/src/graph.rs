@@ -42,6 +42,8 @@ pub(crate) enum ImageLayout {
     Undefined,
     ColorAttachment,
     DepthAttachment,
+    /// 片元采样读（M5 批次 C：HDR 输入纹理）。
+    ShaderReadOnly,
     Present,
 }
 
@@ -51,6 +53,7 @@ impl ImageLayout {
             Self::Undefined => "UNDEFINED",
             Self::ColorAttachment => "COLOR_ATTACHMENT",
             Self::DepthAttachment => "DEPTH_ATTACHMENT",
+            Self::ShaderReadOnly => "SHADER_READ_ONLY",
             Self::Present => "PRESENT",
         }
     }
@@ -77,6 +80,7 @@ impl Stages {
     pub(crate) const BOTTOM_OF_PIPE: Self = Self(1 << 4);
     pub(crate) const TRANSFER: Self = Self(1 << 5);
     pub(crate) const VERTEX_INPUT: Self = Self(1 << 6);
+    pub(crate) const FRAGMENT_SHADER: Self = Self(1 << 7);
 
     pub(crate) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -109,6 +113,9 @@ impl Stages {
         }
         if self.contains(Self::VERTEX_INPUT) {
             names.push("VERTEX_INPUT");
+        }
+        if self.contains(Self::FRAGMENT_SHADER) {
+            names.push("FRAGMENT_SHADER");
         }
         if names.is_empty() {
             "NONE".to_string()
@@ -171,6 +178,7 @@ impl Access {
 enum Usage {
     ColorWrite,
     DepthWrite,
+    ShaderRead,
     BufferRead,
     BufferWrite,
 }
@@ -188,6 +196,7 @@ impl Usage {
         match self {
             Self::ColorWrite => Some(ImageLayout::ColorAttachment),
             Self::DepthWrite => Some(ImageLayout::DepthAttachment),
+            Self::ShaderRead => Some(ImageLayout::ShaderReadOnly),
             Self::BufferRead | Self::BufferWrite => None,
         }
     }
@@ -203,6 +212,7 @@ impl Usage {
                 Stages::EARLY_FRAGMENT_TESTS.union(Stages::LATE_FRAGMENT_TESTS),
                 Access::DEPTH_STENCIL_ATTACHMENT_WRITE,
             ),
+            Self::ShaderRead => (Stages::FRAGMENT_SHADER, Access::SHADER_READ),
             Self::BufferRead => (Stages::VERTEX_INPUT, Access::VERTEX_ATTRIBUTE_READ),
             Self::BufferWrite => (Stages::TRANSFER, Access::TRANSFER_WRITE),
         }
@@ -212,6 +222,7 @@ impl Usage {
         match self {
             Self::ColorWrite => "write(color)",
             Self::DepthWrite => "write(depth)",
+            Self::ShaderRead => "read(shader)",
             Self::BufferRead => "read",
             Self::BufferWrite => "write",
         }
@@ -236,6 +247,8 @@ pub(crate) enum PassKind {
     Graphics {
         color: Vec<ResourceId>,
         depth: Option<ResourceId>,
+        /// 片元采样读的资源（M5 批次 C：tonemap 读 HDR 纹理）。
+        sampled_reads: Vec<ResourceId>,
     },
     /// 传输 pass：buffer 读/写声明（v0.5 每帧图不含 transfer pass，
     /// 网格上传保留在独立阻塞路径；类型先行以覆盖数据模型）。
@@ -347,6 +360,35 @@ pub(crate) fn build_frame_graph(draws: &[DrawInstance]) -> RenderGraph {
     graph
 }
 
+/// 构建 wgpu 专用的 HDR 两 pass 图（M5 批次 C）。
+///
+/// 与原 [`build_frame_graph`] 的区别：几何先写 transient HDR 目标，tonemap 采样该纹理
+/// 再写 swapchain。原函数保持不变供暂停新特性的 Vulkan 回退路径使用。
+pub(crate) fn build_frame_graph_hdr(draws: &[DrawInstance]) -> RenderGraph {
+    let mut graph = RenderGraph::new();
+    let swapchain = graph.import_image(
+        "swapchain".to_string(),
+        ImageLayout::Undefined,
+        Some(ImageLayout::Present),
+    );
+    let depth = graph.import_image("depth".to_string(), ImageLayout::DepthAttachment, None);
+    let hdr = graph.transient_image("hdr_color".to_string(), ImageFormat::R16G16B16A16Sfloat);
+    let mut meshes_seen: Vec<MeshHandle> = Vec::new();
+    for draw in draws {
+        if !meshes_seen.contains(&draw.mesh) {
+            graph.import_buffer(format!(
+                "mesh[{}g{}]",
+                draw.mesh.index(),
+                draw.mesh.generation()
+            ));
+            meshes_seen.push(draw.mesh);
+        }
+    }
+    graph.add_graphics_pass("main_geometry".to_string(), vec![hdr], Some(depth));
+    graph.add_graphics_pass_with_reads("tonemap".to_string(), vec![swapchain], None, vec![hdr]);
+    graph
+}
+
 impl RenderGraph {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -381,7 +423,6 @@ impl RenderGraph {
     }
 
     /// 声明每帧临时图像（别名池的推导目标）。
-    #[allow(dead_code)] // 仅单测使用；实际接入 transient 资源在后续批次。
     pub(crate) fn transient_image(&mut self, name: String, format: ImageFormat) -> ResourceId {
         let id = ResourceId(self.resources.len());
         self.resources.push(ResourceDesc {
@@ -398,10 +439,25 @@ impl RenderGraph {
         color: Vec<ResourceId>,
         depth: Option<ResourceId>,
     ) -> PassId {
+        self.add_graphics_pass_with_reads(name, color, depth, Vec::new())
+    }
+
+    /// 声明带采样读的图形 pass（M5 批次 C）。
+    pub(crate) fn add_graphics_pass_with_reads(
+        &mut self,
+        name: String,
+        color: Vec<ResourceId>,
+        depth: Option<ResourceId>,
+        sampled_reads: Vec<ResourceId>,
+    ) -> PassId {
         let id = PassId(self.passes.len());
         self.passes.push(PassDesc {
             name,
-            kind: PassKind::Graphics { color, depth },
+            kind: PassKind::Graphics {
+                color,
+                depth,
+                sampled_reads,
+            },
         });
         id
     }
@@ -435,7 +491,14 @@ impl RenderGraph {
     fn pass_usages(&self, pass_index: usize) -> Vec<(ResourceId, Usage)> {
         let mut usages = Vec::new();
         match &self.passes[pass_index].kind {
-            PassKind::Graphics { color, depth } => {
+            PassKind::Graphics {
+                color,
+                depth,
+                sampled_reads,
+            } => {
+                for resource in sampled_reads {
+                    usages.push((*resource, Usage::ShaderRead));
+                }
                 for resource in color {
                     usages.push((*resource, Usage::ColorWrite));
                 }
@@ -500,7 +563,7 @@ impl RenderGraph {
                     (&desc.kind, usage),
                     (
                         ResourceKind::ImportedImage { .. } | ResourceKind::TransientImage { .. },
-                        Usage::ColorWrite | Usage::DepthWrite
+                        Usage::ColorWrite | Usage::DepthWrite | Usage::ShaderRead
                     ) | (
                         ResourceKind::ImportedBuffer,
                         Usage::BufferRead | Usage::BufferWrite
@@ -998,5 +1061,79 @@ mod tests {
         assert_eq!(stages.label(), "EARLY_FRAGMENT_TESTS|LATE_FRAGMENT_TESTS");
         assert_eq!(Stages::NONE.label(), "NONE");
         assert_eq!(Access::NONE.label(), "NONE");
+        assert_eq!(Stages::FRAGMENT_SHADER.label(), "FRAGMENT_SHADER");
+    }
+
+    #[test]
+    fn shader_read_usage_maps_to_fragment_sampled_layout() {
+        assert!(!Usage::ShaderRead.is_write());
+        assert_eq!(
+            Usage::ShaderRead.layout(),
+            Some(ImageLayout::ShaderReadOnly)
+        );
+        let (stages, access) = Usage::ShaderRead.stage_access();
+        assert_eq!(stages, Stages::FRAGMENT_SHADER);
+        assert_eq!(access, Access::SHADER_READ);
+        assert_eq!(Usage::ShaderRead.label(), "read(shader)");
+    }
+
+    #[test]
+    fn hdr_two_pass_graph_compiles_with_sampled_read_barrier() {
+        let graph = build_frame_graph_hdr(&[]);
+        let compiled = graph.compile().expect("HDR 两 pass 图应可编译");
+        let names: Vec<&str> = compiled
+            .pass_order
+            .iter()
+            .map(|id| graph.passes()[id.0].name.as_str())
+            .collect();
+        assert_eq!(names, ["main_geometry", "tonemap"]);
+
+        let hdr = 2; // swapchain=0, depth=1, hdr=2（见 build_frame_graph_hdr）。
+        assert_eq!(compiled.alias_slots[hdr], Some(0));
+        let tonemap_barriers = &compiled.pre_pass_barriers[1];
+        let hdr_barrier = tonemap_barriers
+            .iter()
+            .find(|barrier| barrier.resource.0 == hdr)
+            .expect("tonemap 前应有 HDR → SHADER_READ_ONLY barrier");
+        assert_eq!(hdr_barrier.src_layout, ImageLayout::ColorAttachment);
+        assert_eq!(hdr_barrier.dst_layout, ImageLayout::ShaderReadOnly);
+        assert_eq!(
+            hdr_barrier.dst_stage,
+            Stages::FRAGMENT_SHADER,
+            "采样读的阶段应为片元"
+        );
+        assert_eq!(hdr_barrier.dst_access, Access::SHADER_READ);
+    }
+
+    #[test]
+    fn sampled_read_before_write_is_rejected_as_cycle() {
+        let mut graph = RenderGraph::new();
+        let swapchain = graph.import_image(
+            "swapchain".to_string(),
+            ImageLayout::Undefined,
+            Some(ImageLayout::Present),
+        );
+        let hdr = graph.transient_image("hdr".to_string(), ImageFormat::R16G16B16A16Sfloat);
+        graph.add_graphics_pass_with_reads(
+            "read_first".to_string(),
+            vec![swapchain],
+            None,
+            vec![hdr],
+        );
+        graph.add_graphics_pass("write_after".to_string(), vec![hdr], None);
+        assert!(matches!(graph.compile(), Err(GraphError::CycleDetected(_)),));
+    }
+
+    #[test]
+    fn dot_dump_contains_hdr_two_pass_chain_and_alias() {
+        let graph = build_frame_graph_hdr(&[]);
+        let compiled = graph.compile().expect("HDR 图应可编译");
+        let dot = graph.dump_dot(&compiled);
+        assert!(dot.contains("main_geometry"));
+        assert!(dot.contains("tonemap"));
+        assert!(dot.contains("hdr_color"));
+        assert!(dot.contains("read(shader)"));
+        assert!(dot.contains("alias:"));
+        assert!(dot.contains("SHADER_READ_ONLY"));
     }
 }

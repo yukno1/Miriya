@@ -1,7 +1,7 @@
 # M5 任务清单（材质与光照：纹理 → 材质绑定/多光源 → RenderGraph 多 pass → Bloom/SSAO → IBL → CSM → v0.3 PBR Scene）
 
 - 日期：2026-11-27（批次 0：计划与复核同日完成）
-- 状态：**批次 A 完成（Gate 1 通过）；批次 B 的 wgpu 路径完成（R-04–R-06，Gate 2 wgpu 侧通过）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B wgpu 落地）
+- 状态：**批次 A 完成（Gate 1 通过）；批次 B/C 的 wgpu 路径完成（R-04–R-09，Gate 2/Gate 3 wgpu 侧通过）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C wgpu 落地）
 - 上游依据：`README.md` §8.2（M5）/ §8.3（v0.3 PBR Scene）/ §9.6 / §14.2；
   `docs/plans/m2-remaining.md`（RenderGraph/子分配器/材质雏形交接）、`docs/plans/m4-asset-pipeline.md` §5（M5 交接清单）；
   ADR-0004（RenderGraph）、ADR-0011（Slang）、ADR-0012（帧数据/提交边界）、ADR-0013（资产管线）、
@@ -17,6 +17,9 @@
   新增 wgpu 专用 `shaders/pbr/pbr_wgpu.slang`（共享函数抽到 `shaders/common/common.slang`），
   旧 `shaders/pbr/pbr.slang` / `pbr.spv` 继续供 Vulkan 使用。Vulkan 恢复开发时须合并两个变体并补齐
   set1 纹理 / set2 光照绑定，届时重新执行 Gate 2 的 Vulkan 侧验收。
+- **批次 C 执行约束延续**：R-07–R-09 只在 wgpu 路径启用 HDR 两 pass；共享 `graph::build_frame_graph` 保持不变，
+  新增 `build_frame_graph_hdr` 专供 wgpu，Vulkan 仍走原单 pass。新增 `shaders/post/tonemap.slang` 也是 wgpu 专用，
+  全屏三角形使用静态 3 顶点缓冲（避免 `SV_VertexID` 在 naga 中触发 `DrawParameters` capability）。
 - 估算：**约 24 净人日**（批次 A 3.0 + B 3.0 + C 4.0 + D 3.0 + E 4.0 + F 3.5 + G 2.5，含 1.0 冗余）
 
 ## 1. 目标与 Gate
@@ -128,10 +131,10 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | **R-05** | `MaterialData` 加 3 个纹理句柄字段 + `create_material` 纹理路径 + glTF 材质链路（`mir-asset` 同步） | R-04 | 1.0 | **wgpu 完成**；棋盘格贴图肉眼可辨，48 B UBO 偏移单测更新；GPU 句柄解析仍待批次 G |
 | **R-06** | `LightsUbo`（set 2，每帧 UBO）+ `LightData`/`set_lights` 门面 API + `pbr_wgpu.slang` 多光源循环 + `shaders/common` 公共函数 | R-04 | 1.0 | **wgpu 完成**；≥ 2 光源光斑可辨；naga 校验与 CI slangc 同步；Vulkan 侧忽略光照 |
 | **批次 B 小计** | | | **3.0** | Gate 2（wgpu 侧通过；Vulkan 侧待恢复开发后补验） |
-| **R-07** | `Usage::ShaderRead`/`Stages::FRAGMENT_SHADER`/`PassKind::Graphics.sampled_reads`/`ImageFormat` 扩充 + `map_stages/map_access/layout` 补映射 + 图编译器单测 | 批次 B | 1.5 | 编译器单测（含采样读→写环检测）；公共 API 无 vk 类型 |
-| **R-08** | 全屏三角形管线 + HDR transient 目标 + geometry→tonemap 两 pass 链 + `build_frame_graph` 扩展 | R-07 | 1.5 | `--graph-dump` 显示 2 pass + transient 别名；画面与直通 tonemap 对比可辨（ACES）；校验层 0 error |
-| **R-09** | 多 pass 时间戳容量核对与回读正确性（QueryPool 扩容按 pass 数） | R-08 | 1.0 | 每新 pass 耗时进 `FrameStats` 且数值合理 |
-| **批次 C 小计** | | | **4.0** | Gate 3 |
+| **R-07** | `Usage::ShaderRead`/`Stages::FRAGMENT_SHADER`/`ImageLayout::ShaderReadOnly`/`PassKind::Graphics.sampled_reads` + 图编译器单测 | 批次 B | 1.5 | **wgpu 完成**；采样读→写环检测、barrier 映射、DOT 单测通过；Vulkan 只补枚举映射 |
+| **R-08** | 全屏三角形管线 + HDR transient 目标 + geometry→tonemap 两 pass 链 | R-07 | 1.5 | **wgpu 完成**；`--graph-dump` 显示 2 pass + transient 别名；ACES 目视对比待人工确认；Vulkan 未启用 |
+| **R-09** | 多 pass 时间戳容量核对与回读正确性 | R-08 | 1.0 | **wgpu 验证通过**：`--stats` 分别上报 main_geometry/tonemap 耗时；现有 32 pass 容量足够，无需扩容 |
+| **批次 C 小计** | | | **4.0** | Gate 3（wgpu 侧通过；Vulkan 侧待恢复开发后补验） |
 | **R-10** | SSAO：半分辨率 transient + depth 输入 + 16 样本 + 双边模糊 pass | R-09 | 2.0 | 接触阴影可辨；SSAO pass 耗时进 stats |
 | **R-11** | Bloom：HDR mip 下采样链 + 上采样叠加（transient 别名复用） | R-09 | 1.0 | 高光泛光可辨；mip pass 数与 alias 槽位在 dump 中正确 |
 | **批次 D 小计** | | | **3.0** | Gate 4（部分） |
@@ -193,8 +196,12 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | 批次 B 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；两 job CI 同步；naga 解析/校验测试 | ✅ `pbr_wgpu.spv` 生成并通过 spirv-val / naga；全部 `.spv` 重生成后 `git diff --exit-code` 干净 | 2026-11-29 |
 | 批次 B 窗口/headless | `--headless --frames 1000 --no-validation`；`--backend wgpu --frames 120 --stats`；`--backend vulkan --frames 120` | ✅ 三路均无渲染帧错误；wgpu 120 帧 57.5 FPS、`main_geometry` 0.046 ms；Vulkan 回退 120 帧 57.3 FPS；debug 1080p 600 帧 42.4 FPS（不可与 release 基线直接比较） | 2026-11-29 |
 | 批次 B Gate 2 目视 | 棋盘贴图 + 暖方向光/冷点光画面对比 | ⚠️ 代码路径与测试已接通，像素级目视对比尚未人工确认 | 待补 |
-| RenderGraph dump | `--graph-dump` 多 pass DOT 人工核对 | | |
-| release 1080p | `--release --validation --frames 600 --width 1920 --height 1080 --stats`（对比 M4 基线 58.3 FPS） | ⚠️ 本环境 release 构建在 `proc-macro2`/`thiserror` build script 清理 probe 目录时报 `拒绝访问 (os error 5)`，未能跑出 release 数据 | 2026-11-29 |
+| 批次 C 格式/静态/单测 | `cargo fmt --all -- --check`；clippy `-D warnings`；`cargo test -p mir-render` | ✅ mir-render 87 passed / 1 ignored；新增 5 项 graph 单测（ShaderRead 映射、两 pass 编译/barrier、读早于写环检测、DOT）与 tonemap naga 校验通过；workspace 单元/集成全绿，`mir-log` doctest 既有捕获模式偶发失败 | 2026-11-29 |
+| 批次 C 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；CI 两 job 同步；naga 校验 | ✅ `tonemap.spv` 生成/校验通过；使用静态 3 顶点全屏三角形（规避 naga 不支持的 `DrawParameters`）；全部 `.spv` 重生成后 `git diff --exit-code` 干净 | 2026-11-29 |
+| RenderGraph dump | `--graph-dump` 多 pass DOT 核对 | ✅ `render_graph.dot` 显示 `main_geometry` / `tonemap` 两个 pass、`hdr_color` transient `R16G16B16A16_SFLOAT`、`read(shader)` 边、`COLOR_ATTACHMENT → SHADER_READ_ONLY` barrier 与 `alias: r2@slot0` | 2026-11-29 |
+| 批次 C 窗口/pass 耗时 | `--backend wgpu --frames 120 --graph-dump --stats`；`--backend vulkan --frames 120`；`--headless --frames 1000` | ✅ wgpu 120 帧 58.6 FPS，两条 pass 耗时各 0.018 ms；Vulkan 回退 57.2 FPS 无回归；headless 1000 帧正常；debug 1080p 600 帧 57.7 FPS（`main_geometry` 0.176 ms / `tonemap` 0.243 ms） | 2026-11-29 |
+| 批次 C Gate 3 目视 | ACES 开关对比画面 | ⚠️ 两 pass 链与耗时可观测，像素级 ACES 对比待人工确认 | 待补 |
+| release 1080p | `--release --validation --frames 600 --width 1920 --height 1080 --stats`（对比 M4 基线 58.3 FPS） | ⚠️ 本环境 release 构建仍因 `proc-macro2`/`thiserror` build script 清理 probe 目录报 `拒绝访问 (os error 5)`，未取得 release 数据 | 2026-11-29 |
 | IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | | |
 | v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | | |
 
@@ -261,3 +268,21 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 - **已知限制**：本环境 release 构建因 build script 清理 probe 目录被拒（`os error 5`）失败，
   未取得 release 1080p FPS；`cargo test --workspace` 的 `mir-log` doctest 在捕获输出模式下偶发失败，
   单独运行或 `--show-output` 通过，不影响本批次代码。
+
+### 2026-11-29：批次 C——RenderGraph 多 pass / HDR / ACES（wgpu 完成，Vulkan 延后；R-07/R-08/R-09）
+
+- **R-07 采样语义**：`graph.rs` 新增 `Usage::ShaderRead`、`Stages::FRAGMENT_SHADER`、
+  `ImageLayout::ShaderReadOnly` 与 `PassKind::Graphics.sampled_reads`；保留 `add_graphics_pass()` 委托到新增的
+  `add_graphics_pass_with_reads()`，现有 Vulkan 调用点未改。新增 `build_frame_graph_hdr()` 专供 wgpu，
+  原 `build_frame_graph()` 保持不变，Vulkan 仍走单 pass。新增 5 项编译器单测（含采样读早于写的环检测）。
+- **R-08 两 pass 链**：新增 `shaders/post/tonemap.slang`（ACES，共享函数置于 `shaders/common/common.slang`），
+  wgpu 新增 `hdr_pipeline`（Rgba16Float）+ `tonemap_pipeline` + 静态 3 顶点全屏三角形 VBO；
+  `wgpu/surface.rs` 随 resize 重建 HDR 目标与 tonemap bind group，`allocated_bytes()` 纳入 HDR 字节。
+  **实现偏差**：初版用 `SV_VertexID` 生成三角形，naga 拒绝 SPIR-V `DrawParameters` capability，改为静态 VBO；
+  ACES 输出保持线性，依赖 sRGB surface 硬件转换，不做手动 gamma（避免双重转换）。
+- **顺手修复**：`init_pipeline()` 在 surface 格式变化时重入，原 `create_default_textures()` 会重复分配；
+  改为幂等；`create_default_material()` 按新 BGL 重建并先释放旧缓冲，维持 `allocated_bytes` 守恒。
+- **R-09 时间戳**：wgpu `TimestampCapture` 已有 32 pass 容量，`--stats` 实测输出
+  `main_geometry` 与 `tonemap` 两条记录；Vulkan QueryPool 仍按旧单 pass 使用，无需改动。
+- **Gate 3 状态**：wgpu 侧自动化项通过，DOT 显示两 pass / HDR transient / 采样读 barrier / alias slot；
+  ACES 像素级目视对比待人工确认。Vulkan 回退路径未启用新 pass，仍为批次 A 功能水平。

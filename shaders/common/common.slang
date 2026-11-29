@@ -27,6 +27,18 @@ float3 fresnel_schlick(float vog, float3 f0)
     return f0 + (1.0 - f0) * pow(1.0 - vog, 5.0);
 }
 
+// ACES filmic 色调映射（M5 批次 C）：输入线性 HDR，输出线性显示值。
+// surface 为 sRGB 时由硬件完成线性→sRGB 转换，这里不做 gamma，避免双重转换。
+float3 aces_filmic(float3 x)
+{
+    static const float A = 2.51;
+    static const float B = 0.03;
+    static const float C = 2.43;
+    static const float D = 0.59;
+    static const float E = 0.14;
+    return saturate((x * (A * x + B)) / (x * (C * x + D) + E));
+}
+
 // 无 IBL 时的固定半球环境项（Z 轴向上，天空偏冷/地面偏暖）。
 float3 hemisphere_ambient(float3 n, float3 base_color, float3 f0, float metallic)
 {

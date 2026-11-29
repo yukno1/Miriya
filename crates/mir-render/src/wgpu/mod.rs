@@ -11,7 +11,10 @@ mod resources;
 mod surface;
 mod timing;
 
-use wgpu::{Adapter, Device, Instance, Queue, Surface, SurfaceConfiguration, Texture, TextureView};
+use wgpu::{
+    Adapter, BindGroup, Device, Instance, Queue, Surface, SurfaceConfiguration, Texture,
+    TextureView,
+};
 
 use crate::frame::LightData;
 use crate::resource_table::SlotTable;
@@ -34,6 +37,11 @@ pub(crate) struct WgpuCore {
     pub(crate) depth: Option<Texture>,
     pub(crate) depth_view: Option<TextureView>,
     pub(crate) depth_bytes: u64,
+    /// M5 批次 C：几何 pass 的 HDR 渲染目标与 tonemap 采样绑定。
+    pub(crate) hdr_texture: Option<Texture>,
+    pub(crate) hdr_view: Option<TextureView>,
+    pub(crate) hdr_bind_group: Option<BindGroup>,
+    pub(crate) hdr_bytes: u64,
     pub(crate) pipeline: Option<PipelineResources>,
     pub(crate) camera_frames: Vec<CameraFrameResources>,
     pub(crate) frame_index: usize,

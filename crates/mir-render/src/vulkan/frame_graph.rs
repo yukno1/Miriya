@@ -155,6 +155,7 @@ fn map_layout(layout: graph::ImageLayout) -> vk::ImageLayout {
         graph::ImageLayout::Undefined => vk::ImageLayout::UNDEFINED,
         graph::ImageLayout::ColorAttachment => vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         graph::ImageLayout::DepthAttachment => vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+        graph::ImageLayout::ShaderReadOnly => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         graph::ImageLayout::Present => vk::ImageLayout::PRESENT_SRC_KHR,
     }
 }
@@ -183,6 +184,9 @@ fn map_stages(stages: graph::Stages) -> vk::PipelineStageFlags2 {
     }
     if stages.contains(graph::Stages::VERTEX_INPUT) {
         flags |= vk::PipelineStageFlags2::VERTEX_INPUT;
+    }
+    if stages.contains(graph::Stages::FRAGMENT_SHADER) {
+        flags |= vk::PipelineStageFlags2::FRAGMENT_SHADER;
     }
     flags
 }
