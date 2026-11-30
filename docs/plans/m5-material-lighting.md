@@ -1,7 +1,7 @@
 # M5 任务清单（材质与光照：纹理 → 材质绑定/多光源 → RenderGraph 多 pass → Bloom/SSAO → IBL → CSM → v0.3 PBR Scene）
 
 - 日期：2026-11-27（批次 0：计划与复核同日完成）
-- 状态：**批次 A 完成（Gate 1 通过）；批次 B/C/D 的 wgpu 路径完成（R-04–R-11，Gate 2/Gate 3 wgpu 侧通过，Gate 4 部分通过）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D wgpu 落地）
+- 状态：**批次 A 完成（Gate 1 通过）；批次 B/C/D 的 wgpu 路径完成（R-04–R-11，Gate 3 wgpu 侧通过；Gate 2 点光目视项待调参；Gate 4 的 SSAO/Bloom 目视通过、IBL/CSM 待批次 E/F）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D wgpu 落地与遗留目视补跑）
 - 上游依据：`README.md` §8.2（M5）/ §8.3（v0.3 PBR Scene）/ §9.6 / §14.2；
   `docs/plans/m2-remaining.md`（RenderGraph/子分配器/材质雏形交接）、`docs/plans/m4-asset-pipeline.md` §5（M5 交接清单）；
   ADR-0004（RenderGraph）、ADR-0011（Slang）、ADR-0012（帧数据/提交边界）、ADR-0013（资产管线）、
@@ -199,19 +199,19 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | 批次 B 单测 | `cargo test --workspace`；`cargo test -p mir-render` | ✅ mir-render 82 passed / 1 ignored；新增光照布局、无效句柄、构建器、naga 双入口校验均通过。`mir-log` doctest 在 `--workspace` 捕获输出模式下偶发失败，单独运行或加 `--show-output` 通过，属既有问题、与本批次无关 | 2026-11-29 |
 | 批次 B 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；两 job CI 同步；naga 解析/校验测试 | ✅ `pbr_wgpu.spv` 生成并通过 spirv-val / naga；全部 `.spv` 重生成后 `git diff --exit-code` 干净 | 2026-11-29 |
 | 批次 B 窗口/headless | `--headless --frames 1000 --no-validation`；`--backend wgpu --frames 120 --stats`；`--backend vulkan --frames 120` | ✅ 三路均无渲染帧错误；wgpu 120 帧 57.5 FPS、`main_geometry` 0.046 ms；Vulkan 回退 120 帧 57.3 FPS；debug 1080p 600 帧 42.4 FPS（不可与 release 基线直接比较） | 2026-11-29 |
-| 批次 B Gate 2 目视 | 棋盘贴图 + 暖方向光/冷点光画面对比 | ⚠️ 代码路径与测试已接通，像素级目视对比尚未人工确认 | 待补 |
+| 批次 B Gate 2 目视 | 棋盘贴图 + 暖方向光/冷点光画面对比 | ⚠️ 棋盘贴图开关差异清晰（PSNR 42.5 dB）；冷点光在默认参数下与单光源画面几乎不可辨（64.5 dB），强光诊断（intensity 40）可见紫色补光（46.7 dB），说明 set 2 UBO/着色器循环通路正常但演示灯光过弱，建议调参后复验 | 2026-11-30 |
 | 批次 C 格式/静态/单测 | `cargo fmt --all -- --check`；clippy `-D warnings`；`cargo test -p mir-render` | ✅ mir-render 87 passed / 1 ignored；新增 5 项 graph 单测（ShaderRead 映射、两 pass 编译/barrier、读早于写环检测、DOT）与 tonemap naga 校验通过；workspace 单元/集成全绿，`mir-log` doctest 既有捕获模式偶发失败 | 2026-11-29 |
 | 批次 C 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；CI 两 job 同步；naga 校验 | ✅ `tonemap.spv` 生成/校验通过；使用静态 3 顶点全屏三角形（规避 naga 不支持的 `DrawParameters`）；全部 `.spv` 重生成后 `git diff --exit-code` 干净 | 2026-11-29 |
 | RenderGraph dump | `--graph-dump` 多 pass DOT 核对 | ✅ `render_graph.dot` 显示 `main_geometry` / `tonemap` 两个 pass、`hdr_color` transient `R16G16B16A16_SFLOAT`、`read(shader)` 边、`COLOR_ATTACHMENT → SHADER_READ_ONLY` barrier 与 `alias: r2@slot0` | 2026-11-29 |
 | 批次 C 窗口/pass 耗时 | `--backend wgpu --frames 120 --graph-dump --stats`；`--backend vulkan --frames 120`；`--headless --frames 1000` | ✅ wgpu 120 帧 58.6 FPS，两条 pass 耗时各 0.018 ms；Vulkan 回退 57.2 FPS 无回归；headless 1000 帧正常；debug 1080p 600 帧 57.7 FPS（`main_geometry` 0.176 ms / `tonemap` 0.243 ms） | 2026-11-29 |
-| 批次 C Gate 3 目视 | ACES 开关对比画面 | ⚠️ 两 pass 链与耗时可观测，像素级 ACES 对比待人工确认 | 待补 |
+| 批次 C Gate 3 目视 | ACES 开关对比画面（ACES vs 线性 clamp） | ✅ 差异清晰（PSNR 28.4 dB）：ACES 压暗背景/中间调并柔化青色球高光，线性 clamp 背景偏亮、高光更硬；两 pass 链与耗时已可观测 | 2026-11-30 |
 | release 1080p | `--release --validation --frames 600 --width 1920 --height 1080 --stats`（对比 M4 基线 58.3 FPS） | ⚠️ 本环境 release 构建仍因 `proc-macro2`/`thiserror` build script 清理 probe 目录报 `拒绝访问 (os error 5)`，未取得 release 数据 | 2026-11-29 |
 | 批次 D 格式/静态/单测 | `cargo fmt --all -- --check`；clippy `-D warnings`；`cargo test -p mir-render` | ✅ mir-render 92 tests 全绿（新增 3 项 post 图单测、后处理 UBO 布局、4 个 naga 校验） | 2026-11-30 |
 | 批次 D 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；naga 校验；CI 两 job 同步 | ✅ 新增 `fullscreen/ssao/ssao_blur/bloom_down/bloom_up.spv` 与修改后的 `tonemap.spv` 全部校验通过 | 2026-11-30 |
 | RenderGraph dump | `--backend wgpu --frames 120 --graph-dump` | ✅ `render_graph.dot` 显示 15 pass、6 级 bloom mip、`bloom_composite`、`read(shader)` 与 alias 槽 | 2026-11-30 |
 | 批次 D 窗口/headless/校验层 | `--backend wgpu --frames 120 --stats`；`--validation --frames 120`；`--backend vulkan --frames 120`；`--headless --frames 1000` | ✅ wgpu 120 帧 58.2 FPS，15 条 pass 耗时均有记录；Vulkan 与 headless 无回归；校验层 0 error（窗口销毁前等待 GPU 完成，修复交换链信号量回收） | 2026-11-30 |
-| 批次 D Gate 4 目视 | 运行截图目视对比 | ✅ 首轮截图发现 Bloom 无阈值导致背景泛白；修复后截图背景恢复深蓝，仅高光保留弱辉光。SSAO 仍需在带地面/相邻物体的场景验证 | 2026-11-30 |
-| IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | SSAO/Bloom 路径已通，IBL/CSM 待批次 E–F；目视待补 | |
+| 批次 D Gate 4 目视 | 运行截图目视对比 | ✅ Bloom：首轮截图发现无阈值导致背景泛白，修复后背景恢复深蓝、仅高光保留弱辉光；SSAO：临时地面场景中 AO 开/关差异清晰（27.2 dB），立方体与圆环底部有局部接触阴影，关闭后消失 | 2026-11-30 |
+| IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | ✅ SSAO/Bloom/ACES 已目视确认；IBL/CSM 待批次 E–F 实现后补验 | |
 | v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | | |
 
 ## 9. 执行记录
@@ -313,5 +313,21 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
   在 `bloom_down.slang` 首级加入软阈值亮度提取（阈值 1.0、knee 0.25，由 `ao_params.w` 标记），
   并把 `tonemap.slang` 的 Bloom 权重降为 0.35。重新截图确认背景恢复深蓝、仅高光保留弱辉光；
   `post_ubo_bytes` 增加 `extract_bloom` 参数并用单测锁定标志位。
-- **Gate 4 状态**：wgpu 侧自动化项通过；Bloom 泛光已目视确认，SSAO 接触阴影仍需带地面/相邻物体的场景验证。
-  Vulkan 回退路径未启用新 pass，仍为批次 A 功能水平。
+- **Gate 4 状态**：wgpu 侧自动化项通过；Bloom 泛光与 SSAO 接触阴影均已目视确认（SSAO 见 2026-11-30 补跑记录）。
+  Vulkan 回退路径未启用新 pass，仍为批次 A 功能水平。整体 Gate 4 仍待批次 E/F 的 IBL、CSM 效果对比。
+
+### 2026-11-30：遗留目视检测补跑（不改主工作区代码）
+
+- **方法**：在临时 `git worktree` 中生成对照版本，固定圆环旋转以消除动画差异，按窗口标题截取 1280×720 画面，
+  用左右对照图与 PSNR 量化；对照结束后删除 worktree 与临时截图。主工作区代码未改动。
+- **批次 B Gate 2**：棋盘贴图开/关差异清晰（PSNR 42.5 dB），贴图球从细密棋盘变为平滑表面，贴图路径通过。
+  第二盏冷点光在默认机位与单光源版本几乎不可辨（64.5 dB）；换用靠近点光的机位仍不可辨（72.9 dB）。
+  将点光移近并把 intensity 提到 40 后，球体边缘出现明显紫色补光（46.7 dB），证明 `set 2` 光照 UBO 与
+  `pbr_wgpu.slang` 循环通路正常；**失败原因是演示灯光参数过弱，非实现缺陷**。建议把点光 intensity 从 4
+  提升到 20–40 并靠近物体后重新截图确认，再关闭 Gate 2 目视项。
+- **批次 C Gate 3**：ACES 与线性 clamp 对照差异清晰（28.4 dB）。ACES 下背景/中间调更暗、青色自发光球高光
+  过渡更柔和；线性 clamp 背景偏亮、高光更硬。ACES 路径通过。
+- **批次 D Gate 4（SSAO）**：临时在演示场景加入 30×30 m 地面并把立方体/球体底面贴合地面，AO 开/关对照差异
+  清晰（27.2 dB）：开启时立方体与圆环底部、物体之间有局部暗色接触阴影；移除 tonemap 的 AO 乘子后地面恢复均匀。
+  SSAO 路径通过。Bloom 的泛白修复已在前一条记录中目视确认。
+- **仍未执行**：IBL/CSM 效果对比（批次 E/F 尚未实现）、v0.3 GLB 场景目视（批次 G）、release 1080p 性能。
