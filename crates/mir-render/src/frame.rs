@@ -109,6 +109,45 @@ pub(crate) fn lights_ubo_bytes(lights: &[LightData]) -> [u8; LIGHTS_UBO_SIZE] {
     bytes
 }
 
+/// 后处理 UBO（M5 批次 D）：`view_proj` 64 B + `inv_view_proj` 64 B +
+/// `screen_params` 16 B + `ao_params` 16 B，共 160 B。
+/// 每个后处理 pass 单独写一份，`screen_params.zw` 为该 pass 的输入 texel。
+pub(crate) const POST_UBO_SIZE: u64 = 160;
+
+/// 生成后处理 UBO 字节；宽高来自当前 pass 的输入纹理尺寸。
+pub(crate) fn post_ubo_bytes(
+    view_proj: Mat4,
+    width: u32,
+    height: u32,
+    extract_bloom: bool,
+) -> [u8; POST_UBO_SIZE as usize] {
+    fn write_f32(bytes: &mut [u8], offset: usize, value: f32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+    fn write_mat4(bytes: &mut [u8], offset: usize, values: [f32; 16]) {
+        for (index, value) in values.into_iter().enumerate() {
+            write_f32(bytes, offset + index * 4, value);
+        }
+    }
+
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut bytes = [0_u8; POST_UBO_SIZE as usize];
+    write_mat4(&mut bytes, 0, view_proj.to_cols_array());
+    write_mat4(&mut bytes, 64, view_proj.inverse().to_cols_array());
+    write_f32(&mut bytes, 128, width as f32);
+    write_f32(&mut bytes, 132, height as f32);
+    write_f32(&mut bytes, 136, 1.0 / width as f32);
+    write_f32(&mut bytes, 140, 1.0 / height as f32);
+    // 半径按源纹理像素；深度偏置按厘米，强度略高于 1 让接触阴影可辨。
+    // ao_params.w 复用为 Bloom 首级亮度提取标志（1 = 阈值化，0 = 直接下采样）。
+    write_f32(&mut bytes, 144, 4.0);
+    write_f32(&mut bytes, 148, 1.0);
+    write_f32(&mut bytes, 152, 1.2);
+    write_f32(&mut bytes, 156, if extract_bloom { 1.0 } else { 0.0 });
+    bytes
+}
+
 /// 相机帧数据。
 ///
 /// R-12 起 PBR 高光需要相机世界位置（视线方向 `V = normalize(camera_position - world_pos)`）；
@@ -205,6 +244,29 @@ mod tests {
             light.intensity
         );
         assert_eq!(bytes[16 + LIGHT_STRIDE], 0, "第二槽位应为空");
+    }
+
+    #[test]
+    fn post_ubo_layout_matches_std140() {
+        assert_eq!(POST_UBO_SIZE, 160);
+        let bytes = post_ubo_bytes(Mat4::IDENTITY, 1920, 1080, false);
+        assert_eq!(f32::from_ne_bytes(bytes[0..4].try_into().unwrap()), 1.0);
+        assert_eq!(f32::from_ne_bytes(bytes[64..68].try_into().unwrap()), 1.0);
+        assert_eq!(
+            f32::from_ne_bytes(bytes[128..132].try_into().unwrap()),
+            1920.0
+        );
+        assert_eq!(
+            f32::from_ne_bytes(bytes[132..136].try_into().unwrap()),
+            1080.0
+        );
+        assert_eq!(f32::from_ne_bytes(bytes[144..148].try_into().unwrap()), 4.0);
+        assert_eq!(f32::from_ne_bytes(bytes[156..160].try_into().unwrap()), 0.0);
+        let extract = post_ubo_bytes(Mat4::IDENTITY, 1920, 1080, true);
+        assert_eq!(
+            f32::from_ne_bytes(extract[156..160].try_into().unwrap()),
+            1.0
+        );
     }
 
     #[test]

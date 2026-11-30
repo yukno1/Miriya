@@ -6,12 +6,13 @@
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
     AddressMode, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    Buffer, BufferBindingType, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
-    DepthStencilState, Face, FilterMode, FragmentState, FrontFace, MipmapFilterMode,
-    MultisampleState, PipelineLayout, PipelineLayoutDescriptor, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule,
-    ShaderStages, StencilState, TextureFormat, TextureSampleType, TextureViewDimension,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferBindingType, ColorTargetState,
+    ColorWrites, CompareFunction, DepthBiasState, DepthStencilState, Face, FilterMode,
+    FragmentState, FrontFace, MipmapFilterMode, MultisampleState, PipelineLayout,
+    PipelineLayoutDescriptor, PrimitiveState, RenderPipeline, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderStages, StencilState, TextureFormat,
+    TextureSampleType, TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat,
+    VertexState, VertexStepMode,
 };
 
 use crate::frame::PUSH_CONSTANT_SIZE;
@@ -36,6 +37,15 @@ pub(crate) struct PipelineResources {
     pub(crate) hdr_pipeline: RenderPipeline,
     /// 采样 HDR 并输出到 swapchain 的全屏管线。
     pub(crate) tonemap_pipeline: RenderPipeline,
+    /// M5 批次 D：后处理公共 BGL/采样器与四条全屏管线。
+    pub(crate) post_bgl: BindGroupLayout,
+    pub(crate) post_sampler: Sampler,
+    #[allow(dead_code)] // 管线创建后由 wgpu 内部持有；保留以免布局提前释放。
+    pub(crate) post_layout: PipelineLayout,
+    pub(crate) ssao_pipeline: RenderPipeline,
+    pub(crate) ssao_blur_pipeline: RenderPipeline,
+    pub(crate) bloom_down_pipeline: RenderPipeline,
+    pub(crate) bloom_up_pipeline: RenderPipeline,
     /// 静态全屏三角形顶点缓冲（NDC 大三角形）。
     pub(crate) fullscreen_vbo: Buffer,
     pub(crate) format: TextureFormat,
@@ -107,6 +117,54 @@ impl WgpuCore {
                     stencil: StencilState::default(),
                     bias: DepthBiasState::default(),
                 }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    /// 创建复用静态全屏三角形 VBO 的后处理管线；`blend` 用于 Bloom 上采样叠加。
+    fn create_fullscreen_pipeline(
+        &self,
+        module: &ShaderModule,
+        layout: &PipelineLayout,
+        format: TextureFormat,
+        label: &'static str,
+        blend: Option<BlendState>,
+    ) -> RenderPipeline {
+        self.device
+            .create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some("vertexMain"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &[VertexAttribute {
+                            format: VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        }],
+                    })],
+                },
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fragmentMain"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                primitive: PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -236,6 +294,26 @@ impl WgpuCore {
                         ty: BindingType::Sampler(SamplerBindingType::Filtering),
                         count: None,
                     },
+                    BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let tonemap_sampler = self.device.create_sampler(&SamplerDescriptor {
@@ -312,6 +390,102 @@ impl WgpuCore {
                 cache: None,
             });
 
+        // M5 批次 D：SSAO / 双边模糊 / Bloom 共享同一后处理 BGL。
+        // binding0 是每 pass 单独的 UBO（源 texel 不同），binding1 源纹理，binding2 采样器。
+        let post_bgl = self
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("wgpu post bgl"),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let post_sampler = tonemap_sampler.clone();
+        let post_layout = self
+            .device
+            .create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("wgpu post layout"),
+                bind_group_layouts: &[Some(&post_bgl)],
+                immediate_size: 0,
+            });
+        let ssao_module = self
+            .device
+            .create_shader_module(wgpu::include_spirv!("../../../../shaders/post/ssao.spv"));
+        let ssao_blur_module = self.device.create_shader_module(wgpu::include_spirv!(
+            "../../../../shaders/post/ssao_blur.spv"
+        ));
+        let bloom_down_module = self.device.create_shader_module(wgpu::include_spirv!(
+            "../../../../shaders/post/bloom_down.spv"
+        ));
+        let bloom_up_module = self.device.create_shader_module(wgpu::include_spirv!(
+            "../../../../shaders/post/bloom_up.spv"
+        ));
+        let ssao_pipeline = self.create_fullscreen_pipeline(
+            &ssao_module,
+            &post_layout,
+            TextureFormat::Rgba8Unorm,
+            "wgpu ssao",
+            None,
+        );
+        let ssao_blur_pipeline = self.create_fullscreen_pipeline(
+            &ssao_blur_module,
+            &post_layout,
+            TextureFormat::Rgba8Unorm,
+            "wgpu ssao blur",
+            None,
+        );
+        let bloom_down_pipeline = self.create_fullscreen_pipeline(
+            &bloom_down_module,
+            &post_layout,
+            TextureFormat::Rgba16Float,
+            "wgpu bloom down",
+            None,
+        );
+        let additive = BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        };
+        let bloom_up_pipeline = self.create_fullscreen_pipeline(
+            &bloom_up_module,
+            &post_layout,
+            TextureFormat::Rgba16Float,
+            "wgpu bloom up",
+            Some(additive),
+        );
+
         self.pipeline = Some(PipelineResources {
             camera_bgl,
             material_bgl,
@@ -322,6 +496,13 @@ impl WgpuCore {
             pipeline,
             hdr_pipeline,
             tonemap_pipeline,
+            post_bgl,
+            post_sampler,
+            post_layout,
+            ssao_pipeline,
+            ssao_blur_pipeline,
+            bloom_down_pipeline,
+            bloom_up_pipeline,
             fullscreen_vbo,
             format,
         });

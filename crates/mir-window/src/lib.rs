@@ -40,6 +40,8 @@ impl Default for WindowConfig {
 pub trait WindowApp {
     /// 窗口创建完成后调用一次，供渲染层创建 surface/交换链。
     fn on_window_created(&mut self, _window: &Window) {}
+    /// 窗口即将销毁时调用一次，供渲染层在窗口句柄仍有效时等待 GPU 完成。
+    fn on_window_destroyed(&mut self) {}
     /// 处理一个窗口事件。
     fn on_event(&mut self, event: WindowEvent);
     /// 每帧更新与渲染（由 `about_to_wait` 驱动）；`window` 供光标捕获等平台操作使用。
@@ -140,6 +142,12 @@ impl<A: WindowApp> ApplicationHandler for Runner<'_, A> {
             self.exit = true;
             event_loop.exit();
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // 此时窗口与 raw handle 仍然有效，渲染层可安全等待在飞帧完成。
+        self.app.on_window_destroyed();
+        self.window = None;
     }
 
     fn window_event(

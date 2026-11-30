@@ -310,6 +310,8 @@ impl WgpuCore {
 
 impl Drop for WgpuCore {
     fn drop(&mut self) {
+        // 先销毁 surface，再让 device/queue 随字段析构；避免交换链后于设备释放。
+        self.surface = None;
         // wgpu 句柄由 Arc 管理，显式 drain 只为维持 allocated 计数语义并尽早释放资源。
         let meshes: Vec<GpuMesh> = self.meshes.drain();
         for mesh in meshes {

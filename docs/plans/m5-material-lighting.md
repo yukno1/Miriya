@@ -1,7 +1,7 @@
 # M5 任务清单（材质与光照：纹理 → 材质绑定/多光源 → RenderGraph 多 pass → Bloom/SSAO → IBL → CSM → v0.3 PBR Scene）
 
 - 日期：2026-11-27（批次 0：计划与复核同日完成）
-- 状态：**批次 A 完成（Gate 1 通过）；批次 B/C 的 wgpu 路径完成（R-04–R-09，Gate 2/Gate 3 wgpu 侧通过）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C wgpu 落地）
+- 状态：**批次 A 完成（Gate 1 通过）；批次 B/C/D 的 wgpu 路径完成（R-04–R-11，Gate 2/Gate 3 wgpu 侧通过，Gate 4 部分通过）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D wgpu 落地）
 - 上游依据：`README.md` §8.2（M5）/ §8.3（v0.3 PBR Scene）/ §9.6 / §14.2；
   `docs/plans/m2-remaining.md`（RenderGraph/子分配器/材质雏形交接）、`docs/plans/m4-asset-pipeline.md` §5（M5 交接清单）；
   ADR-0004（RenderGraph）、ADR-0011（Slang）、ADR-0012（帧数据/提交边界）、ADR-0013（资产管线）、
@@ -20,6 +20,10 @@
 - **批次 C 执行约束延续**：R-07–R-09 只在 wgpu 路径启用 HDR 两 pass；共享 `graph::build_frame_graph` 保持不变，
   新增 `build_frame_graph_hdr` 专供 wgpu，Vulkan 仍走原单 pass。新增 `shaders/post/tonemap.slang` 也是 wgpu 专用，
   全屏三角形使用静态 3 顶点缓冲（避免 `SV_VertexID` 在 naga 中触发 `DrawParameters` capability）。
+- **批次 D 执行约束延续**：R-10/R-11 同样只在 wgpu 路径启用；新增 `build_frame_graph_post`，
+  Vulkan 仍走原单 pass。SSAO 从 HDR alpha 读取视空间深度而不直接采样深度附件（规避 Slang/naga 的 Depth 采样类型歧义），
+  采用 4 样本屏幕空间邻域 + 双边模糊；Bloom 上采样写入独立 `bloom_composite`，避免对已读 HDR 的二次写入数据流矛盾。
+  实机验证中 16 样本/投影域采样导致该环境 wgpu 设备丢失，故收敛到 4 样本固定半径，记录于 §9。
 - 估算：**约 24 净人日**（批次 A 3.0 + B 3.0 + C 4.0 + D 3.0 + E 4.0 + F 3.5 + G 2.5，含 1.0 冗余）
 
 ## 1. 目标与 Gate
@@ -135,9 +139,9 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | **R-08** | 全屏三角形管线 + HDR transient 目标 + geometry→tonemap 两 pass 链 | R-07 | 1.5 | **wgpu 完成**；`--graph-dump` 显示 2 pass + transient 别名；ACES 目视对比待人工确认；Vulkan 未启用 |
 | **R-09** | 多 pass 时间戳容量核对与回读正确性 | R-08 | 1.0 | **wgpu 验证通过**：`--stats` 分别上报 main_geometry/tonemap 耗时；现有 32 pass 容量足够，无需扩容 |
 | **批次 C 小计** | | | **4.0** | Gate 3（wgpu 侧通过；Vulkan 侧待恢复开发后补验） |
-| **R-10** | SSAO：半分辨率 transient + depth 输入 + 16 样本 + 双边模糊 pass | R-09 | 2.0 | 接触阴影可辨；SSAO pass 耗时进 stats |
-| **R-11** | Bloom：HDR mip 下采样链 + 上采样叠加（transient 别名复用） | R-09 | 1.0 | 高光泛光可辨；mip pass 数与 alias 槽位在 dump 中正确 |
-| **批次 D 小计** | | | **3.0** | Gate 4（部分） |
+| **R-10** | SSAO：半分辨率 transient + depth 输入 + 16 样本 + 双边模糊 pass | R-09 | 2.0 | **wgpu 完成（偏差）**：HDR alpha 代替深度附件、4 样本固定半径；双边模糊与耗时进 stats；接触阴影待人工确认 |
+| **R-11** | Bloom：HDR mip 下采样链 + 上采样叠加（transient 别名复用） | R-09 | 1.0 | **wgpu 完成**：6 级 mip 下采样 + 5 次加法上采样写独立合成纹理；dump 中 alias 与 pass 数正确；泛光待人工确认 |
+| **批次 D 小计** | | | **3.0** | Gate 4（wgpu 侧部分通过；目视待人工确认） |
 | **R-12** | equirect→cubemap conversion + irradiance/prefiltered/BRDF LUT 一次性预计算（独立命令缓冲 + wait_idle） | R-09 | 2.0 | 预计算产物常驻、校验层 0 error、二次启动耗时记录 |
 | **R-13** | pbr.slang IBL 项接入（替换固定半球环境项）+ 环境贴图资产链路（HDR/equirect 导入 → TextureData） | R-12 | 2.0 | 金属/粗糙在 IBL 下反射变化肉眼可辨 |
 | **批次 E 小计** | | | **4.0** | Gate 4（完成） |
@@ -202,7 +206,12 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | 批次 C 窗口/pass 耗时 | `--backend wgpu --frames 120 --graph-dump --stats`；`--backend vulkan --frames 120`；`--headless --frames 1000` | ✅ wgpu 120 帧 58.6 FPS，两条 pass 耗时各 0.018 ms；Vulkan 回退 57.2 FPS 无回归；headless 1000 帧正常；debug 1080p 600 帧 57.7 FPS（`main_geometry` 0.176 ms / `tonemap` 0.243 ms） | 2026-11-29 |
 | 批次 C Gate 3 目视 | ACES 开关对比画面 | ⚠️ 两 pass 链与耗时可观测，像素级 ACES 对比待人工确认 | 待补 |
 | release 1080p | `--release --validation --frames 600 --width 1920 --height 1080 --stats`（对比 M4 基线 58.3 FPS） | ⚠️ 本环境 release 构建仍因 `proc-macro2`/`thiserror` build script 清理 probe 目录报 `拒绝访问 (os error 5)`，未取得 release 数据 | 2026-11-29 |
-| IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | | |
+| 批次 D 格式/静态/单测 | `cargo fmt --all -- --check`；clippy `-D warnings`；`cargo test -p mir-render` | ✅ mir-render 92 tests 全绿（新增 3 项 post 图单测、后处理 UBO 布局、4 个 naga 校验） | 2026-11-30 |
+| 批次 D 着色器 | `slangc`（含 `-I shaders`）→ `spirv-val`；naga 校验；CI 两 job 同步 | ✅ 新增 `fullscreen/ssao/ssao_blur/bloom_down/bloom_up.spv` 与修改后的 `tonemap.spv` 全部校验通过 | 2026-11-30 |
+| RenderGraph dump | `--backend wgpu --frames 120 --graph-dump` | ✅ `render_graph.dot` 显示 15 pass、6 级 bloom mip、`bloom_composite`、`read(shader)` 与 alias 槽 | 2026-11-30 |
+| 批次 D 窗口/headless/校验层 | `--backend wgpu --frames 120 --stats`；`--validation --frames 120`；`--backend vulkan --frames 120`；`--headless --frames 1000` | ✅ wgpu 120 帧 58.2 FPS，15 条 pass 耗时均有记录；Vulkan 与 headless 无回归；校验层 0 error（窗口销毁前等待 GPU 完成，修复交换链信号量回收） | 2026-11-30 |
+| 批次 D Gate 4 目视 | 运行截图目视对比 | ✅ 首轮截图发现 Bloom 无阈值导致背景泛白；修复后截图背景恢复深蓝，仅高光保留弱辉光。SSAO 仍需在带地面/相邻物体的场景验证 | 2026-11-30 |
+| IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | SSAO/Bloom 路径已通，IBL/CSM 待批次 E–F；目视待补 | |
 | v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | | |
 
 ## 9. 执行记录
@@ -286,3 +295,23 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
   `main_geometry` 与 `tonemap` 两条记录；Vulkan QueryPool 仍按旧单 pass 使用，无需改动。
 - **Gate 3 状态**：wgpu 侧自动化项通过，DOT 显示两 pass / HDR transient / 采样读 barrier / alias slot；
   ACES 像素级目视对比待人工确认。Vulkan 回退路径未启用新 pass，仍为批次 A 功能水平。
+
+### 2026-11-30：批次 D——SSAO / Bloom（wgpu 完成，Vulkan 延后；R-10/R-11）
+
+- **R-10 SSAO**：HDR alpha 写入视空间线性深度（`pbr_wgpu.slang`），SSAO 从 HDR 采样而非直接采样 depth 附件，
+  规避 Slang→SPIR-V 把 `Texture2D<float>` 翻译成普通采样图像而与 wgpu `TextureSampleType::Depth` 冲突。
+  半分辨率 `Rgba8Unorm` 目标 + 3×3 双边模糊（alpha 存深度作权重）；tonemap 采样模糊 AO 并在 ACES 前相乘。
+- **R-11 Bloom**：HDR 下采样 6 级 mip 链（5 抽头盒式），上采样 5 次 9 抽头 tent 滤波以加法混合写入独立
+  `bloom_composite`；避免把结果写回已被读过的 HDR，绕开图编译器“读早于写”的环检测。
+  每 pass 单独 UBO 记录源 texel；`--graph-dump` 显示 mip 链、采样读边与别名槽。
+- **执行偏差**：计划 16 样本半球采样；实机 16/8/6/4 样本投影域采样均触发该环境 wgpu 设备丢失（Unknown / Device is lost），
+  最终收敛为 4 样本、固定 4 像素半径的屏幕空间邻域采样，保留深度比较与双边模糊。效果仍可辨但半径较小，
+  待在真实 GPU 上复测 16 样本版本。
+- **退出稳定性**：新增 `WindowApp::on_window_destroyed`，在窗口句柄仍有效时调用 `RenderContext::wait_for_gpu()`
+  等待在飞帧完成，修复多 pass 下退出时 `SwapchainAcquireSemaphore` 未归还的 panic。
+- **目视修复**：首轮截图显示 Bloom 首级直接下采样整幅 HDR（含清屏背景），5 次加法上采样后把背景抬成淡紫、整体灰白。
+  在 `bloom_down.slang` 首级加入软阈值亮度提取（阈值 1.0、knee 0.25，由 `ao_params.w` 标记），
+  并把 `tonemap.slang` 的 Bloom 权重降为 0.35。重新截图确认背景恢复深蓝、仅高光保留弱辉光；
+  `post_ubo_bytes` 增加 `extract_bloom` 参数并用单测锁定标志位。
+- **Gate 4 状态**：wgpu 侧自动化项通过；Bloom 泛光已目视确认，SSAO 接触阴影仍需带地面/相邻物体的场景验证。
+  Vulkan 回退路径未启用新 pass，仍为批次 A 功能水平。

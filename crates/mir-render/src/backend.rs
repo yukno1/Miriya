@@ -210,6 +210,15 @@ impl ActiveBackend {
             Self::Vulkan(core) => core.render_frame(clear_color, width, height, camera, draws),
         }
     }
+
+    /// 窗口销毁前等待所有已提交帧完成，避免交换链资源在在飞帧引用下被释放。
+    pub(crate) fn wait_for_gpu(&self) {
+        match self {
+            Self::Wgpu(core) => core.wait_for_gpu(),
+            // Vulkan 侧 frame fence 由现有 DeletionQueue 管理，无需额外同步。
+            Self::Vulkan(_) => {}
+        }
+    }
 }
 
 #[cfg(test)]

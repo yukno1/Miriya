@@ -162,6 +162,10 @@ impl WindowApp for FrameDriver<'_> {
         self.ctx.on_window_event(event);
     }
 
+    fn on_window_destroyed(&mut self) {
+        self.ctx.renderer.wait_for_gpu();
+    }
+
     fn on_frame(&mut self, window: &mir_window::Window) {
         let target = frame_target(&self.config);
         tick(&mut self.ctx, self.app, Instant::now(), target);

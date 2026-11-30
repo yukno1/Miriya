@@ -7,7 +7,8 @@ use wgpu::{
 };
 
 use crate::frame::{
-    CameraFrame, DrawInstance, MAX_FRAMES_IN_FLIGHT, PushConstants, push_constant_bytes,
+    CameraFrame, DrawInstance, MAX_FRAMES_IN_FLIGHT, PushConstants, post_ubo_bytes,
+    push_constant_bytes,
 };
 use crate::graph::{self, GRAPH_DUMP_PATH};
 
@@ -35,7 +36,7 @@ impl WgpuCore {
             self.resize(width, height)?;
         }
 
-        let frame_graph = graph::build_frame_graph_hdr(draws);
+        let frame_graph = graph::build_frame_graph_post(draws, self.bloom_levels);
         let compiled = frame_graph
             .compile()
             .map_err(|error| format!("RenderGraph 编译失败：{error}"))?;
@@ -86,6 +87,18 @@ impl WgpuCore {
         let lights = self.lights.clone();
         self.write_camera(camera);
         self.write_lights(&lights);
+        // 后处理 UBO 每帧刷新；不同 pass 的 screen_params.zw 指向各自输入 texel。
+        for (index, (buffer, &(source_width, source_height))) in self
+            .post_buffers
+            .iter()
+            .zip(self.post_pass_sizes.iter())
+            .enumerate()
+        {
+            // buffer 顺序：0=ssao、1=blur、2=首级 bloom_down、其余为后续下采样/上采样。
+            let bytes = post_ubo_bytes(camera.view_proj, source_width, source_height, index == 2);
+            queue.write_buffer(buffer, 0, &bytes);
+        }
+
         let view = surface_texture
             .texture
             .create_view(&TextureViewDescriptor::default());
@@ -94,7 +107,15 @@ impl WgpuCore {
             .as_ref()
             .ok_or_else(|| "深度资源未初始化".to_string())?
             .clone();
-        let (hdr_pipeline, tonemap_pipeline, fullscreen_vbo) = {
+        let (
+            hdr_pipeline,
+            tonemap_pipeline,
+            ssao_pipeline,
+            ssao_blur_pipeline,
+            bloom_down_pipeline,
+            bloom_up_pipeline,
+            fullscreen_vbo,
+        ) = {
             let resources = self
                 .pipeline
                 .as_ref()
@@ -102,6 +123,10 @@ impl WgpuCore {
             (
                 resources.hdr_pipeline.clone(),
                 resources.tonemap_pipeline.clone(),
+                resources.ssao_pipeline.clone(),
+                resources.ssao_blur_pipeline.clone(),
+                resources.bloom_down_pipeline.clone(),
+                resources.bloom_up_pipeline.clone(),
                 resources.fullscreen_vbo.clone(),
             )
         };
@@ -110,11 +135,36 @@ impl WgpuCore {
             .as_ref()
             .ok_or_else(|| "HDR 渲染目标未初始化".to_string())?
             .clone();
+        let (ssao_view, ssao_blur_view, bloom_mip_views, bloom_composite_view) = {
+            let targets = self
+                .post_targets
+                .as_ref()
+                .ok_or_else(|| "后处理目标未初始化".to_string())?;
+            (
+                targets.ssao_view.clone(),
+                targets.ssao_blur_view.clone(),
+                targets.bloom_mip_views.clone(),
+                targets.bloom_composite_view.clone(),
+            )
+        };
         let hdr_bind_group = self
             .hdr_bind_group
             .as_ref()
             .ok_or_else(|| "HDR bind group 未初始化".to_string())?
             .clone();
+        let ssao_bind_group = self
+            .ssao_bind_group
+            .as_ref()
+            .ok_or_else(|| "SSAO bind group 未初始化".to_string())?
+            .clone();
+        let ssao_blur_bind_group = self
+            .ssao_blur_bind_group
+            .as_ref()
+            .ok_or_else(|| "SSAO 模糊 bind group 未初始化".to_string())?
+            .clone();
+        let bloom_down_bind_groups = self.bloom_down_bind_groups.clone();
+        let bloom_up_bind_groups = self.bloom_up_bind_groups.clone();
+        let bloom_levels = self.bloom_levels;
         let camera_bind_group = self.camera_frames[self.frame_index].bind_group.clone();
         let light_bind_group = self.camera_frames[self.frame_index]
             .light_bind_group
@@ -140,9 +190,9 @@ impl WgpuCore {
             } else {
                 None
             };
-            match &pass_desc.kind {
-                // 几何 pass：写入 HDR transient 目标（M5 批次 C）。
-                graph::PassKind::Graphics { sampled_reads, .. } if sampled_reads.is_empty() => {
+            match pass_desc.name.as_str() {
+                // 几何 pass：写入 HDR（alpha 为视空间深度）+ depth。
+                "main_geometry" => {
                     let color = RenderPassColorAttachment {
                         view: &hdr_view,
                         depth_slice: None,
@@ -197,19 +247,130 @@ impl WgpuCore {
                         pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                     }
                 }
-                // 后处理 pass：全屏三角形采样 HDR → ACES → swapchain。
-                graph::PassKind::Graphics { .. } => {
+                "ssao" => {
+                    let color = RenderPassColorAttachment {
+                        view: &ssao_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some(&pass_desc.name),
+                        color_attachments: &[Some(color)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&ssao_pipeline);
+                    pass.set_bind_group(0, &ssao_bind_group, &[]);
+                    pass.set_vertex_buffer(0, fullscreen_vbo.slice(..));
+                    pass.draw(0..3, 0..1);
+                }
+                "ssao_blur" => {
+                    let color = RenderPassColorAttachment {
+                        view: &ssao_blur_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some(&pass_desc.name),
+                        color_attachments: &[Some(color)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&ssao_blur_pipeline);
+                    pass.set_bind_group(0, &ssao_blur_bind_group, &[]);
+                    pass.set_vertex_buffer(0, fullscreen_vbo.slice(..));
+                    pass.draw(0..3, 0..1);
+                }
+                name if name.starts_with("bloom_down") => {
+                    let level: usize = name
+                        .trim_start_matches("bloom_down")
+                        .parse()
+                        .unwrap_or(usize::MAX);
+                    let Some(target) = bloom_mip_views.get(level) else {
+                        continue;
+                    };
+                    let Some(bind_group) = bloom_down_bind_groups.get(level) else {
+                        continue;
+                    };
+                    let color = RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some(&pass_desc.name),
+                        color_attachments: &[Some(color)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&bloom_down_pipeline);
+                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.set_vertex_buffer(0, fullscreen_vbo.slice(..));
+                    pass.draw(0..3, 0..1);
+                }
+                name if name.starts_with("bloom_up") => {
+                    let level: usize = name
+                        .trim_start_matches("bloom_up")
+                        .parse()
+                        .unwrap_or(usize::MAX);
+                    let up_index = bloom_levels.saturating_sub(2).saturating_sub(level);
+                    let Some(bind_group) = bloom_up_bind_groups.get(up_index) else {
+                        continue;
+                    };
+                    let load = if up_index == 0 {
+                        LoadOp::Clear(Color::TRANSPARENT)
+                    } else {
+                        // 后续上采样以加法混合叠加到已有合成结果。
+                        LoadOp::Load
+                    };
+                    let color = RenderPassColorAttachment {
+                        view: &bloom_composite_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load,
+                            store: StoreOp::Store,
+                        },
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some(&pass_desc.name),
+                        color_attachments: &[Some(color)],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&bloom_up_pipeline);
+                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.set_vertex_buffer(0, fullscreen_vbo.slice(..));
+                    pass.draw(0..3, 0..1);
+                }
+                // tonemap：采样 HDR + Bloom + AO，ACES 后输出 swapchain。
+                "tonemap" => {
                     let color = RenderPassColorAttachment {
                         view: &view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
-                            load: LoadOp::Clear(Color {
-                                r: 0.0,
-                                g: 0.0,
-                                b: 0.0,
-                                a: 1.0,
-                            }),
+                            load: LoadOp::Clear(Color::TRANSPARENT),
                             store: StoreOp::Store,
                         },
                     };
@@ -227,7 +388,7 @@ impl WgpuCore {
                     pass.draw(0..3, 0..1);
                 }
                 // 每帧图内不含 transfer pass；资源上传走 device.queue 的同步路径。
-                graph::PassKind::Transfer { .. } => {}
+                _ => {}
             }
         }
 

@@ -364,6 +364,7 @@ pub(crate) fn build_frame_graph(draws: &[DrawInstance]) -> RenderGraph {
 ///
 /// 与原 [`build_frame_graph`] 的区别：几何先写 transient HDR 目标，tonemap 采样该纹理
 /// 再写 swapchain。原函数保持不变供暂停新特性的 Vulkan 回退路径使用。
+#[allow(dead_code)] // 批次 C 对照入口：Vulkan 与单测保留，运行时 wgpu 走 post 图。
 pub(crate) fn build_frame_graph_hdr(draws: &[DrawInstance]) -> RenderGraph {
     let mut graph = RenderGraph::new();
     let swapchain = graph.import_image(
@@ -386,6 +387,81 @@ pub(crate) fn build_frame_graph_hdr(draws: &[DrawInstance]) -> RenderGraph {
     }
     graph.add_graphics_pass("main_geometry".to_string(), vec![hdr], Some(depth));
     graph.add_graphics_pass_with_reads("tonemap".to_string(), vec![swapchain], None, vec![hdr]);
+    graph
+}
+
+/// 构建 wgpu 专用的 SSAO + Bloom 后处理图（M5 批次 D）。
+///
+/// 在批次 C 的 HDR 两 pass 链基础上插入半分辨率 SSAO/双边模糊与 Bloom mip 链：
+/// Bloom 上采样以加法混合写入独立的合成纹理（避免对已读 HDR 的二次写入数据流矛盾），
+/// tonemap 同时采样 HDR、Bloom 与 AO 后输出 swapchain。
+/// `bloom_levels` 由后端按分辨率给出，这里限制在 2..=6 防止异常输入产生超大图。
+pub(crate) fn build_frame_graph_post(draws: &[DrawInstance], bloom_levels: usize) -> RenderGraph {
+    let bloom_levels = bloom_levels.clamp(2, 6);
+    let mut graph = RenderGraph::new();
+    let swapchain = graph.import_image(
+        "swapchain".to_string(),
+        ImageLayout::Undefined,
+        Some(ImageLayout::Present),
+    );
+    let depth = graph.import_image("depth".to_string(), ImageLayout::DepthAttachment, None);
+    let hdr = graph.transient_image("hdr_color".to_string(), ImageFormat::R16G16B16A16Sfloat);
+    let ao = graph.transient_image("ssao_target".to_string(), ImageFormat::R8G8B8A8Unorm);
+    let ao_blur = graph.transient_image("ssao_blur_target".to_string(), ImageFormat::R8G8B8A8Unorm);
+    let bloom_mips: Vec<ResourceId> = (0..bloom_levels)
+        .map(|level| {
+            graph.transient_image(format!("bloom_mip{level}"), ImageFormat::R16G16B16A16Sfloat)
+        })
+        .collect();
+    let bloom_composite = graph.transient_image(
+        "bloom_composite".to_string(),
+        ImageFormat::R16G16B16A16Sfloat,
+    );
+
+    let mut meshes_seen: Vec<MeshHandle> = Vec::new();
+    for draw in draws {
+        if !meshes_seen.contains(&draw.mesh) {
+            graph.import_buffer(format!(
+                "mesh[{}g{}]",
+                draw.mesh.index(),
+                draw.mesh.generation()
+            ));
+            meshes_seen.push(draw.mesh);
+        }
+    }
+
+    graph.add_graphics_pass("main_geometry".to_string(), vec![hdr], Some(depth));
+    // SSAO 从 HDR alpha 读取视空间深度（见 pbr_wgpu.slang），不直接采样深度附件。
+    graph.add_graphics_pass_with_reads("ssao".to_string(), vec![ao], None, vec![hdr]);
+    graph.add_graphics_pass_with_reads("ssao_blur".to_string(), vec![ao_blur], None, vec![ao]);
+    for level in 0..bloom_levels {
+        let source = if level == 0 {
+            hdr
+        } else {
+            bloom_mips[level - 1]
+        };
+        graph.add_graphics_pass_with_reads(
+            format!("bloom_down{level}"),
+            vec![bloom_mips[level]],
+            None,
+            vec![source],
+        );
+    }
+    // 逐级上采样：每一级读更粗的 mip、以加法混合写入独立合成纹理。
+    for level in (0..bloom_levels - 1).rev() {
+        graph.add_graphics_pass_with_reads(
+            format!("bloom_up{level}"),
+            vec![bloom_composite],
+            None,
+            vec![bloom_mips[level + 1]],
+        );
+    }
+    graph.add_graphics_pass_with_reads(
+        "tonemap".to_string(),
+        vec![swapchain],
+        None,
+        vec![hdr, bloom_composite, ao_blur],
+    );
     graph
 }
 
@@ -1135,5 +1211,75 @@ mod tests {
         assert!(dot.contains("read(shader)"));
         assert!(dot.contains("alias:"));
         assert!(dot.contains("SHADER_READ_ONLY"));
+    }
+
+    #[test]
+    fn post_graph_compiles_with_ssao_bloom_chain() {
+        let graph = build_frame_graph_post(&[], 3);
+        let compiled = graph.compile().expect("SSAO/Bloom 图应可编译");
+        let names: Vec<&str> = compiled
+            .pass_order
+            .iter()
+            .map(|id| graph.passes()[id.0].name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "main_geometry",
+                "ssao",
+                "ssao_blur",
+                "bloom_down0",
+                "bloom_down1",
+                "bloom_down2",
+                "bloom_up1",
+                "bloom_up0",
+                "tonemap",
+            ]
+        );
+        let ssao_barriers = &compiled.pre_pass_barriers[1];
+        assert!(
+            ssao_barriers.iter().any(|barrier| barrier.resource.0 == 2
+                && barrier.dst_layout == ImageLayout::ShaderReadOnly),
+            "SSAO 前应有 HDR 采样读 barrier"
+        );
+        let tonemap_barriers = &compiled.pre_pass_barriers[8];
+        assert!(
+            tonemap_barriers
+                .iter()
+                .any(|barrier| barrier.resource.0 == 8
+                    && barrier.dst_layout == ImageLayout::ShaderReadOnly),
+            "tonemap 前应有 Bloom 合成采样读 barrier"
+        );
+        assert!(
+            tonemap_barriers
+                .iter()
+                .any(|barrier| barrier.resource.0 == 4
+                    && barrier.dst_layout == ImageLayout::ShaderReadOnly),
+            "tonemap 前应有 AO 采样读 barrier"
+        );
+        assert!(compiled.alias_slots.iter().any(Option::is_some));
+    }
+
+    #[test]
+    fn post_graph_dot_contains_ssao_bloom_and_alias() {
+        let graph = build_frame_graph_post(&[], 3);
+        let compiled = graph.compile().expect("SSAO/Bloom 图应可编译");
+        let dot = graph.dump_dot(&compiled);
+        for name in [
+            "ssao",
+            "ssao_blur",
+            "bloom_down0",
+            "bloom_down1",
+            "bloom_down2",
+            "bloom_up1",
+            "bloom_up0",
+            "tonemap",
+        ] {
+            assert!(dot.contains(name), "DOT 应包含 pass {name}");
+        }
+        assert!(dot.contains("bloom_mip0"));
+        assert!(dot.contains("bloom_composite"));
+        assert!(dot.contains("read(shader)"));
+        assert!(dot.contains("alias:"));
     }
 }

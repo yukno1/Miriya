@@ -12,7 +12,7 @@ mod surface;
 mod timing;
 
 use wgpu::{
-    Adapter, BindGroup, Device, Instance, Queue, Surface, SurfaceConfiguration, Texture,
+    Adapter, BindGroup, Buffer, Device, Instance, Queue, Surface, SurfaceConfiguration, Texture,
     TextureView,
 };
 
@@ -23,6 +23,21 @@ use frame::CameraFrameResources;
 use pipeline::PipelineResources;
 use resources::{DefaultTextures, GpuMaterial, GpuMesh, GpuTexture};
 use timing::TimestampCapture;
+
+/// M5 批次 D 的后处理渲染目标，随窗口尺寸重建。
+// Texture 本体由对应 view 持有所有权；保留字段便于尺寸/字节统计与后续扩展。
+#[allow(dead_code)]
+pub(crate) struct PostTargets {
+    pub(crate) ssao: Texture,
+    pub(crate) ssao_view: TextureView,
+    pub(crate) ssao_blur: Texture,
+    pub(crate) ssao_blur_view: TextureView,
+    pub(crate) bloom_mips: Vec<Texture>,
+    pub(crate) bloom_mip_views: Vec<TextureView>,
+    pub(crate) bloom_composite: Texture,
+    pub(crate) bloom_composite_view: TextureView,
+    pub(crate) bytes: u64,
+}
 
 /// wgpu 核心对象；`Instance` 必须比 `Surface` / `Device` 活得更久。
 pub(crate) struct WgpuCore {
@@ -42,6 +57,16 @@ pub(crate) struct WgpuCore {
     pub(crate) hdr_view: Option<TextureView>,
     pub(crate) hdr_bind_group: Option<BindGroup>,
     pub(crate) hdr_bytes: u64,
+    /// M5 批次 D：后处理目标与逐 pass 的 UBO/bind group。
+    pub(crate) post_targets: Option<PostTargets>,
+    pub(crate) post_buffers: Vec<Buffer>,
+    /// 与 post_buffers 对齐：各 pass 输入纹理尺寸，用于每帧写 UBO 的 texel。
+    pub(crate) post_pass_sizes: Vec<(u32, u32)>,
+    pub(crate) ssao_bind_group: Option<BindGroup>,
+    pub(crate) ssao_blur_bind_group: Option<BindGroup>,
+    pub(crate) bloom_down_bind_groups: Vec<BindGroup>,
+    pub(crate) bloom_up_bind_groups: Vec<BindGroup>,
+    pub(crate) bloom_levels: usize,
     pub(crate) pipeline: Option<PipelineResources>,
     pub(crate) camera_frames: Vec<CameraFrameResources>,
     pub(crate) frame_index: usize,
@@ -110,6 +135,11 @@ impl WgpuCore {
 
     pub(crate) fn allocated_bytes(&self) -> u64 {
         self.allocated
+    }
+
+    /// 窗口销毁前调用：等待在飞帧完成，使 SurfaceTexture 及时归还 acquire 信号量。
+    pub(crate) fn wait_for_gpu(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     pub(crate) fn track_alloc(&mut self, bytes: u64) {

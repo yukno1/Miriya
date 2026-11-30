@@ -448,6 +448,14 @@ impl RenderContext {
             }
         }
     }
+
+    /// 窗口即将销毁时调用：等待 GPU 完成在飞帧，避免交换链资源被提前释放。
+    /// 非窗口/headless 路径为空操作。
+    pub fn wait_for_gpu(&self) {
+        if let Some(backend) = self.backend.as_ref() {
+            backend.wait_for_gpu();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -492,6 +500,30 @@ mod tests {
             include_bytes!("../../../shaders/post/tonemap.spv"),
             "tonemap.spv",
         );
+    }
+
+    #[test]
+    fn post_process_spirv_is_accepted_by_naga() {
+        for (label, spirv) in [
+            (
+                "ssao.spv",
+                include_bytes!("../../../shaders/post/ssao.spv").as_slice(),
+            ),
+            (
+                "ssao_blur.spv",
+                include_bytes!("../../../shaders/post/ssao_blur.spv").as_slice(),
+            ),
+            (
+                "bloom_down.spv",
+                include_bytes!("../../../shaders/post/bloom_down.spv").as_slice(),
+            ),
+            (
+                "bloom_up.spv",
+                include_bytes!("../../../shaders/post/bloom_up.spv").as_slice(),
+            ),
+        ] {
+            assert_naga_accepts_spirv(spirv, label);
+        }
     }
 
     #[test]

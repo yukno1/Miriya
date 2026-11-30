@@ -159,5 +159,6 @@ float4 fragmentMain(VertexOutput input) : SV_Target
 
     float3 ambient = hemisphere_ambient(n, base_color, f0, metallic);
     float3 color = direct + ambient + material.emissive;
-    return float4(color, material.base_color.a * pc.tint.a);
+    // alpha 写入视空间线性深度（clip.w = view z），供 M5 批次 D 的 SSAO 重建位置。
+    return float4(color, input.position.w);
 }

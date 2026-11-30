@@ -37,6 +37,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           slangc shaders/post/tonemap.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/tonemap.spv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          slangc shaders/post/fullscreen.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/fullscreen.spv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          slangc shaders/post/ssao.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/ssao.spv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          slangc shaders/post/ssao_blur.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/ssao_blur.spv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          slangc shaders/post/bloom_down.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/bloom_down.spv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          slangc shaders/post/bloom_up.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/bloom_up.spv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code -- shaders/hello/*.spv shaders/cube/*.spv shaders/pbr/*.spv shaders/post/*.spv
 
       - name: Install Rust toolchain
@@ -103,6 +113,11 @@ jobs:
           slangc shaders/pbr/pbr.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -o shaders/pbr/pbr.spv
           slangc shaders/pbr/pbr_wgpu.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/pbr/pbr_wgpu.spv
           slangc shaders/post/tonemap.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/tonemap.spv
+          slangc shaders/post/fullscreen.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/fullscreen.spv
+          slangc shaders/post/ssao.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/ssao.spv
+          slangc shaders/post/ssao_blur.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/ssao_blur.spv
+          slangc shaders/post/bloom_down.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/bloom_down.spv
+          slangc shaders/post/bloom_up.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/bloom_up.spv
           git diff --exit-code -- shaders/hello/*.spv shaders/cube/*.spv shaders/pbr/*.spv shaders/post/*.spv
 
       - name: Install Rust toolchain
