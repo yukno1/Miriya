@@ -4,6 +4,7 @@
 //! 图校验、pass 执行序与 DOT dump，不生成显式 barrier（见 ADR-0014）。
 
 mod frame;
+mod ibl;
 mod init;
 mod pipeline;
 mod render;
@@ -20,7 +21,10 @@ use crate::frame::LightData;
 use crate::resource_table::SlotTable;
 
 use frame::CameraFrameResources;
+use ibl::IblResources;
 use pipeline::PipelineResources;
+
+pub(crate) use ibl::set_environment as set_environment_ibl;
 use resources::{DefaultTextures, GpuMaterial, GpuMesh, GpuTexture};
 use timing::TimestampCapture;
 
@@ -76,6 +80,8 @@ pub(crate) struct WgpuCore {
     pub(crate) default_material: Option<GpuMaterial>,
     /// 无纹理材质的回退贴图（白 / 平面法线 / 白），M5 批次 B。
     pub(crate) default_textures: Option<DefaultTextures>,
+    /// M5 批次 E：常驻 IBL 资源与 PBR set 3 bind group。
+    pub(crate) ibl_resources: Option<IblResources>,
     /// 本帧光照（M5 批次 B），由 `ActiveBackend::set_lights` 每帧同步。
     pub(crate) lights: Vec<LightData>,
     /// 渲染器主动请求的字节数（buffer/texture/UBO/诊断缓冲）；不等于驱动实际分配量。

@@ -10,6 +10,8 @@
 // - 纹理：set 1 binding 1/2/3 = albedo / normal / metallic-roughness
 // - 采样器：set 1 binding 4/5/6（显式独立绑定，避免 combined sampler 的绑定歧义）
 // - LightsUbo：set 2 binding 0，16 B 头 + 8 × 64 B，共 528 B（frame.rs lights_ubo_bytes）
+// - IBL：set 3 binding 0/1 = irradiance / prefiltered cubemap，binding 2 = BRDF LUT，
+//   binding 3 = sampler，binding 4 = IblUbo（x enabled / y intensity / z maxMip / w pad）
 // - PushConstants：model（64 B）+ tint（16 B），80 B
 
 #include "../common/common.slang"
@@ -73,6 +75,17 @@ struct LightsUbo
 
 [[vk::binding(0, 2)]]
 ConstantBuffer<LightsUbo> lights;
+
+struct IblUbo
+{
+    float4 params; // x = enabled, y = intensity, z = prefiltered max mip, w = pad
+};
+
+[[vk::binding(0, 3)]] TextureCube<float4> irradiance_tex;
+[[vk::binding(1, 3)]] TextureCube<float4> prefiltered_tex;
+[[vk::binding(2, 3)]] Texture2D<float4> brdf_lut;
+[[vk::binding(3, 3)]] SamplerState ibl_sampler;
+[[vk::binding(4, 3)]] ConstantBuffer<IblUbo> ibl;
 
 struct PushConstants
 {
@@ -157,7 +170,23 @@ float4 fragmentMain(VertexOutput input) : SV_Target
             * nol;
     }
 
-    float3 ambient = hemisphere_ambient(n, base_color, f0, metallic);
+    float3 ambient;
+    if (ibl.params.x > 0.5)
+    {
+        float3 reflection = reflect(-v, n);
+        float3 irradiance = irradiance_tex.SampleLevel(ibl_sampler, n, 0.0).rgb;
+        float3 prefiltered = prefiltered_tex.SampleLevel(
+            ibl_sampler, reflection, roughness * ibl.params.z).rgb;
+        float2 brdf = brdf_lut.Sample(ibl_sampler, float2(nov, roughness)).rg;
+        float3 fresnel = fresnel_schlick_roughness(nov, f0, roughness);
+        float3 diffuse_weight = (1.0 - fresnel) * (1.0 - metallic);
+        ambient = (irradiance * base_color * diffuse_weight
+            + prefiltered * (fresnel * brdf.x + brdf.y)) * ibl.params.y;
+    }
+    else
+    {
+        ambient = hemisphere_ambient(n, base_color, f0, metallic);
+    }
     float3 color = direct + ambient + material.emissive;
     // alpha 写入视空间线性深度（clip.w = view z），供 M5 批次 D 的 SSAO 重建位置。
     return float4(color, input.position.w);

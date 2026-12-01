@@ -1,6 +1,6 @@
 //! Miriya 示例应用：展示如何基于 engine crate 搭建游戏。
 
-use miriya_engine::asset::{AudioAsset, Handle};
+use miriya_engine::asset::{AudioAsset, Handle, HdrAsset};
 use miriya_engine::core::{AppState, EngineConfig, EngineContext};
 use miriya_engine::input::{KeyCode, MouseButton};
 use miriya_engine::math::interop::{
@@ -8,8 +8,8 @@ use miriya_engine::math::interop::{
 };
 use miriya_engine::math::{Aabb, Frustum, Quat, Transform, Vec2, Vec3};
 use miriya_engine::render::{
-    BackendPreference, CameraFrame, InstanceData, LightData, LightKind, MaterialData,
-    MaterialHandle, MeshHandle, TextureData, TextureHandle,
+    BackendPreference, CameraFrame, ImageFormat, InstanceData, LightData, LightKind, MaterialData,
+    MaterialHandle, MeshHandle, MipRange, TextureData, TextureHandle,
 };
 use miriya_engine::scene::{
     ActorId, Camera, CameraController, CameraInput, Level, WorldTransforms,
@@ -33,6 +33,9 @@ struct Game {
     /// M4 资产路径：cook 后的示例音频；缺失时保留程序化几何回退。
     audio_handle: Option<Handle<AudioAsset>>,
     asset_ready_reported: bool,
+    /// M5 批次 E：cook 后的 equirect HDR 环境贴图；缺失时保留半球环境项。
+    hdr_handle: Option<Handle<HdrAsset>>,
+    environment_applied: bool,
     /// 网格句柄（渲染初始化后才能创建，故惰性创建）。
     meshes: Option<(MeshHandle, MeshHandle, MeshHandle)>,
     mesh_failed: bool,
@@ -139,6 +142,8 @@ impl Game {
             center,
             audio_handle: None,
             asset_ready_reported: false,
+            hdr_handle: None,
+            environment_applied: false,
             meshes: None,
             mesh_failed: false,
             materials: Vec::new(),
@@ -262,6 +267,13 @@ impl AppState for Game {
             }
             Err(error) => eprintln!("资产请求失败：{error}"),
         }
+        match ctx.assets.load::<HdrAsset>("demo/studio.miasset") {
+            Ok(handle) => {
+                self.hdr_handle = Some(handle);
+                println!("资产请求已提交：demo/studio.miasset");
+            }
+            Err(error) => eprintln!("HDR 环境资产请求失败（使用半球环境项）：{error}"),
+        }
         // RenderGraph 依赖图 dump 初始化后仍可开关（每帧覆盖写 render_graph.dot）。
         if self.graph_dump {
             ctx.renderer.set_graph_dump(true);
@@ -275,6 +287,34 @@ impl AppState for Game {
         {
             println!("异步资产已就绪：demo/tone.miasset");
             self.asset_ready_reported = true;
+        }
+        if !self.environment_applied
+            && let Some(handle) = self.hdr_handle
+        {
+            // 资产层只产出线性 HDR 数据；渲染层负责转换为 GPU 纹理并预计算 IBL。
+            let built = ctx.assets.get(handle).map(|hdr| {
+                let bytes = hdr.to_rgba16f_bytes();
+                TextureData::new(
+                    ImageFormat::R16G16B16A16Sfloat,
+                    hdr.width,
+                    hdr.height,
+                    vec![MipRange {
+                        offset: 0,
+                        length: bytes.len(),
+                    }],
+                    bytes,
+                )
+            });
+            if let Some(result) = built {
+                match result {
+                    Ok(data) => match ctx.renderer.set_environment(&data) {
+                        Ok(()) => println!("IBL 环境贴图已就绪：demo/studio.miasset"),
+                        Err(error) => eprintln!("IBL 初始化失败：{error}"),
+                    },
+                    Err(error) => eprintln!("HDR 数据转换失败：{error}"),
+                }
+                self.environment_applied = true;
+            }
         }
         // 右键按住捕获光标并控制视角；失焦时平台层会清空鼠标状态，自动释放。
         if ctx.input.just_mouse_pressed(MouseButton::Right) {
@@ -360,9 +400,10 @@ impl AppState for Game {
             LightData {
                 kind: LightKind::Point,
                 direction: [0.0; 3],
-                position: mvec_to_cm(Vec3::new(3.0, -2.0, 4.0)).to_array(),
+                position: mvec_to_cm(Vec3::new(2.0, -1.0, 2.0)).to_array(),
                 color: [0.6, 1.2, 3.0],
-                intensity: 4.0,
+                // Gate 2 目视遗留：原强度 4 在默认机位不可辨，提升到 40 并靠近物体后补光可见。
+                intensity: 40.0,
             },
         ]);
 

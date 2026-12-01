@@ -47,3 +47,43 @@ float3 hemisphere_ambient(float3 n, float3 base_color, float3 f0, float metallic
     float up = n.z * 0.5 + 0.5;
     return lerp(AMBIENT_GROUND, AMBIENT_SKY, up) * lerp(base_color, f0, metallic);
 }
+
+// M5 批次 E：Z-up 的 cubemap 面方向，env_convert / 卷积 / PBR 采样共用同一约定。
+// 面序：+X, -X, +Y, -Y, +Z, -Z（与 wgpu cube view 的 array layer 一一对应）。
+float3 cube_direction(uint face, float2 uv)
+{
+    float2 p = uv * 2.0 - 1.0;
+    if (face == 0u) return normalize(float3(1.0, p.x, p.y));
+    if (face == 1u) return normalize(float3(-1.0, -p.x, p.y));
+    if (face == 2u) return normalize(float3(p.x, 1.0, p.y));
+    if (face == 3u) return normalize(float3(-p.x, -1.0, p.y));
+    if (face == 4u) return normalize(float3(p.x, p.y, 1.0));
+    return normalize(float3(-p.x, p.y, -1.0));
+}
+
+// equirect 采样坐标：v=0 对应 +Z 天顶，与 HDR fixture 的行序一致。
+float2 dir_to_equirect_uv(float3 direction)
+{
+    float3 d = normalize(direction);
+    return float2(atan2(d.y, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI);
+}
+
+// GGX 重要性采样（局部空间法线 +Z）；xi 为两个 [0,1) 随机数。
+float3 importance_sample_ggx(float2 xi, float alpha, float3 n)
+{
+    float phi = 2.0 * PI * xi.x;
+    float cos_theta = sqrt((1.0 - xi.y) / (1.0 + (alpha * alpha - 1.0) * xi.y));
+    float sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+    float3 h = float3(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
+    float3 up = abs(n.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+    float3 tangent = normalize(cross(up, n));
+    float3 bitangent = cross(n, tangent);
+    return normalize(tangent * h.x + bitangent * h.y + n * h.z);
+}
+
+// 粗糙度感知的 Schlick 菲涅尔（split-sum IBL 使用）。
+float3 fresnel_schlick_roughness(float vog, float3 f0, float roughness)
+{
+    float factor = pow(1.0 - vog, 5.0) * (1.0 - roughness);
+    return f0 + (max(float3(1.0, 1.0, 1.0) - f0, f0) - f0) * factor;
+}

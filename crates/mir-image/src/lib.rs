@@ -2,9 +2,11 @@
 //!
 //! 只产出 CPU 侧纯数据；GPU 纹理创建由 `mir-render` 完成（应用层负责转换为 `TextureData`）。
 
+mod hdr;
 mod ktx2;
 mod png;
 
+pub use hdr::{HdrImageData, decode_hdr};
 pub use ktx2::{Ktx2Data, Ktx2Mip, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, parse_ktx2};
 pub use png::decode_png;
 

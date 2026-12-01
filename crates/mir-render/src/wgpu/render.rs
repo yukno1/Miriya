@@ -169,6 +169,12 @@ impl WgpuCore {
         let light_bind_group = self.camera_frames[self.frame_index]
             .light_bind_group
             .clone();
+        let ibl_bind_group = self
+            .ibl_resources
+            .as_ref()
+            .ok_or_else(|| "IBL 资源未初始化".to_string())?
+            .bind_group
+            .clone();
         let clear = Color {
             r: f64::from(clear_color[0]),
             g: f64::from(clear_color[1]),
@@ -221,6 +227,7 @@ impl WgpuCore {
                     pass.set_pipeline(&hdr_pipeline);
                     pass.set_bind_group(0, &camera_bind_group, &[]);
                     pass.set_bind_group(2, &light_bind_group, &[]);
+                    pass.set_bind_group(3, &ibl_bind_group, &[]);
                     for draw in draws {
                         let Some(mesh) = self.meshes.get(draw.mesh.index(), draw.mesh.generation())
                         else {

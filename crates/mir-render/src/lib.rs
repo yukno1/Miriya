@@ -425,6 +425,20 @@ impl RenderContext {
         }
     }
 
+    /// 设置 IBL 环境贴图（M5 批次 E）。
+    ///
+    /// 数据必须是单 mip 的 `R16G16B16A16Sfloat` equirect 图像。wgpu 路径会一次性
+    /// 预计算 cubemap / irradiance / prefiltered / BRDF LUT；Vulkan 回退路径保持
+    /// 原半球环境项。渲染器未初始化时返回 [`RenderInitError::NotInitialized`]。
+    pub fn set_environment(&mut self, data: &TextureData) -> Result<(), RenderInitError> {
+        crate::texture::validate_environment_data(data).map_err(RenderInitError::Wgpu)?;
+        let backend = self
+            .backend
+            .as_mut()
+            .ok_or(RenderInitError::NotInitialized)?;
+        backend.set_environment(data).map_err(RenderInitError::Wgpu)
+    }
+
     /// 完成本帧：清屏 → 提交 → 呈现。headless 或窗口最小化时为空操作。
     pub fn end_frame(&mut self) {
         debug_assert!(self.initialized);
@@ -520,6 +534,30 @@ mod tests {
             (
                 "bloom_up.spv",
                 include_bytes!("../../../shaders/post/bloom_up.spv").as_slice(),
+            ),
+        ] {
+            assert_naga_accepts_spirv(spirv, label);
+        }
+    }
+
+    #[test]
+    fn ibl_spirv_is_accepted_by_naga() {
+        for (label, spirv) in [
+            (
+                "env_convert.spv",
+                include_bytes!("../../../shaders/ibl/env_convert.spv").as_slice(),
+            ),
+            (
+                "irradiance.spv",
+                include_bytes!("../../../shaders/ibl/irradiance.spv").as_slice(),
+            ),
+            (
+                "prefilter.spv",
+                include_bytes!("../../../shaders/ibl/prefilter.spv").as_slice(),
+            ),
+            (
+                "brdf.spv",
+                include_bytes!("../../../shaders/ibl/brdf.spv").as_slice(),
             ),
         ] {
             assert_naga_accepts_spirv(spirv, label);

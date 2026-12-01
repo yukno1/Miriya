@@ -333,6 +333,9 @@ impl Drop for WgpuCore {
             self.track_free(defaults.normal.bytes);
             self.track_free(defaults.metallic_roughness.bytes);
         }
+        if let Some(ibl) = self.ibl_resources.take() {
+            self.track_free(ibl.bytes);
+        }
         let frame_count = self.camera_frames.len() as u64;
         self.camera_frames.clear();
         self.track_free((CAMERA_UBO_SIZE + LIGHTS_UBO_SIZE as u64) * frame_count);

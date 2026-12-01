@@ -480,10 +480,10 @@ Miriya/
 | `mir-math` | glam newtype：`Vec2/3/4`、`Mat3/4`、`Quat`、`Transform`、`interop`（厘米/米集中转换）、`Aabb`/`Frustum`（含世界空间 AABB 变换），serde 数组表示，含测试 | ✅ 可用 | M4 补齐 `Ray`/`Plane`/`Color` 与 glTF/物理边界 interop |
 | `mir-ecs` | `hecs` 门面：世代 `Entity`、`Ref`/`Mut` 守卫、回调式查询、类型化 Resource、Added/Changed 变更追踪、`EcsError` | ✅ 可用 | M7 接入 `Schedule` 与并行查询 |
 | `mir-input` | winit 事件驱动的键鼠状态、按键沿、鼠标增量与失焦清理 | 🟡 原型 | Action 映射、键位重绑、手柄（M7） |
-| `mir-render` | 双后端（`wgpu` 默认优先、`vulkanalia` Vulkan 1.3 回退），公共 API 统一；交换链/深度/网格/材质/纹理上传、单 `.spv` 多入口、基础 PBR、RenderGraph（Vulkan 自动 barrier/别名/dump；wgpu 复用 pass 序与 dump）、两后端 GPU pass 时间戳、2 帧在飞行、Vulkan 管线缓存与自研显存子分配器、世代句柄、extract 侧视锥剔除 | 🟡 原型 | 多光源/纹理绑定/IBL、glTF 资产 |
+| `mir-render` | 双后端（`wgpu` 默认优先、`vulkanalia` Vulkan 1.3 回退），公共 API 统一；交换链/深度/网格/材质/纹理上传、单 `.spv` 多入口、基础 PBR、RenderGraph（Vulkan 自动 barrier/别名/dump；wgpu 复用 pass 序与 dump）、两后端 GPU pass 时间戳、2 帧在飞行、Vulkan 管线缓存与自研显存子分配器、世代句柄、extract 侧视锥剔除；wgpu 路径已有多光源/纹理/SSAO/Bloom/IBL 预计算 | 🟡 原型 | CSM、glTF 资产 |
 | `mir-window` | winit 0.30 窗口/事件循环、raw-window-handle、光标捕获与失焦自动释放 | 🟡 原型 | DPI 缩放、挂起/恢复处理（M2 剩余） |
-| `mir-asset` | UUIDv7 `AssetId`、类型化句柄、注册表/依赖图/缓存分离、rayon 异步加载、`.miasset` 分块 zstd 容器、glTF/PNG/KTX2/WAV/OGG 导入、notify 热重载与可诊断错误 | ✅ 可用 | M5 纹理 GPU 上传；M13 接入 cook/pack |
-| `mir-image` | PNG → RGBA8、KTX2 头解析与透传、图像数据错误化 | ✅ 可用 | M5 纹理采样/压缩格式支持 |
+| `mir-asset` | UUIDv7 `AssetId`、类型化句柄、注册表/依赖图/缓存分离、rayon 异步加载、`.miasset` 分块 zstd 容器、glTF/PNG/KTX2/HDR/WAV/OGG 导入、notify 热重载与可诊断错误 | ✅ 可用 | M5 CSM/GLB 场景接入；M13 接入 cook/pack |
+| `mir-image` | PNG → RGBA8、KTX2 头解析与透传、Radiance RGBE HDR 解码与 f16 转换、图像数据错误化 | ✅ 可用 | 压缩格式支持；HDR mip 链生成 |
 | `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照、自由相机 | ✅ 可用 | M4 接入资产引用；M6 物理组件；M7 游戏框架 |
 | `mir-serialize` | 版本化快照头（magic/version/schema hash）+ postcard 编解码与可诊断错误 | ✅ 可用 | M13 打包清单复用版本化头 |
 | `mir-log` | 全局 logger、五级宏、控制台输出、含单元测试，纯 std | ✅ 可用 | `tracing` 桥接、文件/异步 writer（M1） |
@@ -1093,6 +1093,10 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 - [x] **M5 批次 D（wgpu 路径）**：半分辨率 SSAO + 双边模糊、HDR mip Bloom 下采样/上采样合成，
   `--graph-dump` 显示 15 pass、mip 链与别名，`--stats` 分别上报各 pass 耗时。
   Vulkan 回退路径仍为批次 A 功能水平；详见 `docs/plans/m5-material-lighting.md` §9。
+- [x] **M5 批次 E（wgpu 路径）**：Radiance RGBE `.hdr` 导入 → `.miasset` → RGBA16F `TextureData`，
+  一次性预计算 cubemap / irradiance / prefiltered / BRDF LUT，PBR 新增 set 3 全局 IBL 环境绑定，
+  `RenderContext::set_environment` 公共 API；IBL 开/关 PSNR 27.2 dB，金属/粗糙反射可辨。
+  Vulkan 回退路径仍为批次 A 功能水平；详见 `docs/plans/m5-material-lighting.md` §9。
 
 ### 14.2 已知问题（按里程碑优先修复）
 
@@ -1100,8 +1104,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 2. ECS 已由 `hecs` 门面承载：世代 `Entity`、Resource 与 Added/Changed 可用；`Schedule`/并行查询/变更过滤仍待 M7 接入。
 3. `mir-render` 已具备深度、网格、逐实例绘制、校验层、多帧在飞行、RenderGraph v0.5、单 `.spv` 多入口、
    持久化管线缓存、自研显存子分配器、材质系统、基础 PBR 与视锥剔除（M2 批次 A–F 全部完成）；
-   wgpu 路径已完成 M5 批次 A–D 的纹理采样、多光源、HDR/ACES 两 pass 链与 SSAO/Bloom；Vulkan 回退路径暂停新特性、
-   仍停留在批次 A 功能水平，IBL/CSM 仍待 M5 批次 E–F（批次划分见 `docs/plans/m5-material-lighting.md`）。
+   wgpu 路径已完成 M5 批次 A–E 的纹理采样、多光源、HDR/ACES 两 pass 链、SSAO/Bloom 与 IBL 预计算；Vulkan 回退路径暂停新特性、
+   仍停留在批次 A 功能水平，CSM 仍待 M5 批次 F（批次划分见 `docs/plans/m5-material-lighting.md`）。
 4. `mir-asset` 已完成错误化、异步加载与热重载；KTX2 mip 元数据解析与 `create_texture` 已在 M5 批次 A 落地，
    GPU 纹理采样在 wgpu 路径可用；GLB 纹理引用到 GPU 句柄的解析留待批次 G，FLAC/FBX 导入留待后续。
 5. Git 仓库已初始化且已推送到 `origin/main`；本地工作区需随每次里程碑同步提交。
@@ -1114,6 +1118,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
    `mir-editor-ui`/`mir-editor-gpui`/`mir-editor-egui` 仍为空壳；GPUI/egui 需在 M12 前完成 spike 与 ADR-0009。
 10. Vulkan builder 只保存切片指针，临时数组在 release 下可能失效；本次已修复一处，后续 unsafe 审查需持续检查
     同类模式，并把 release + 校验层运行纳入重要渲染改动的验收。
+11. Vulkan 回退路径仍有 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396` 校验错误（纹理上传时
+    `dstImageLayout=UNDEFINED`）；已在 M5 批次 E 之前的 HEAD 基线复现，非新引入，待恢复 Vulkan 特性开发时一并修复。
 
 ### 14.3 快速开始
 
@@ -1164,6 +1170,11 @@ slangc shaders/post/ssao.slang -profile glsl_450 -target spirv -fvk-use-entrypoi
 slangc shaders/post/ssao_blur.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/ssao_blur.spv
 slangc shaders/post/bloom_down.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/bloom_down.spv
 slangc shaders/post/bloom_up.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/post/bloom_up.spv
+# wgpu 专用 IBL 预计算（M5 批次 E）
+slangc shaders/ibl/env_convert.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/ibl/env_convert.spv
+slangc shaders/ibl/irradiance.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/ibl/irradiance.spv
+slangc shaders/ibl/prefilter.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/ibl/prefilter.spv
+slangc shaders/ibl/brdf.slang -profile glsl_450 -target spirv -fvk-use-entrypoint-name -I shaders -o shaders/ibl/brdf.spv
 spirv-val shaders/hello/triangle.spv
 spirv-val shaders/cube/cube.spv
 spirv-val shaders/pbr/pbr.spv
@@ -1174,6 +1185,10 @@ spirv-val shaders/post/ssao.spv
 spirv-val shaders/post/ssao_blur.spv
 spirv-val shaders/post/bloom_down.spv
 spirv-val shaders/post/bloom_up.spv
+spirv-val shaders/ibl/env_convert.spv
+spirv-val shaders/ibl/irradiance.spv
+spirv-val shaders/ibl/prefilter.spv
+spirv-val shaders/ibl/brdf.spv
 ```
 
 `cargo check --workspace`、`cargo fmt --all -- --check` 与
@@ -1211,7 +1226,8 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **M5 批次 C（wgpu 路径）**：HDR transient + ACES tonemap 两 pass、RenderGraph 采样读语义与每 pass 时间戳；
       Vulkan 回退路径未启用新 pass，详见 `docs/plans/m5-material-lighting.md` §9。
 - [x] **M5 批次 D（wgpu 路径）**：半分辨率 SSAO + 双边模糊、HDR mip Bloom 下采样/上采样，15 pass 图 dump 与逐 pass 耗时均通过。
-- [ ] **M5 批次 E–G**：IBL、CSM、glTF 场景接入与 Gate 验收。
+- [x] **M5 批次 E（IBL）**：HDR/RGBE 资产链路、cubemap/irradiance/prefiltered/BRDF LUT 预计算、set 3 全局 IBL 与目视对比。
+- [ ] **M5 批次 F–G**：CSM、glTF 场景接入与 Gate 验收。
 - [ ] **M5–M13**：按 §8.2 依次推进光照、物理接口胶水、游戏框架、C# 脚本、音频、动画、UI、编辑器与打包。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 

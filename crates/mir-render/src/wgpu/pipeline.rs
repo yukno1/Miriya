@@ -19,12 +19,15 @@ use crate::frame::PUSH_CONSTANT_SIZE;
 use crate::mesh::Vertex;
 
 use super::WgpuCore;
+use super::ibl;
 
 /// 管线与描述符布局；相机/材质 bind group 由 frame.rs / resources.rs 创建。
 pub(crate) struct PipelineResources {
     pub(crate) camera_bgl: BindGroupLayout,
     pub(crate) material_bgl: BindGroupLayout,
     pub(crate) lights_bgl: BindGroupLayout,
+    /// M5 批次 E：PBR set 3（IBL 环境贴图 + 参数）。
+    pub(crate) ibl_bgl: BindGroupLayout,
     /// tonemap 的 set 0（HDR 纹理 + sampler），由 `recreate_hdr` 生成 bind group。
     pub(crate) tonemap_bgl: BindGroupLayout,
     #[allow(dead_code)] // 由 HDR bind group 持有；保留以免提前释放。
@@ -124,7 +127,7 @@ impl WgpuCore {
     }
 
     /// 创建复用静态全屏三角形 VBO 的后处理管线；`blend` 用于 Bloom 上采样叠加。
-    fn create_fullscreen_pipeline(
+    pub(crate) fn create_fullscreen_pipeline(
         &self,
         module: &ShaderModule,
         layout: &PipelineLayout,
@@ -247,11 +250,63 @@ impl WgpuCore {
                 }],
             });
 
+        // set 3：IBL 环境贴图（M5 批次 E）。cubemap 面序与 ibl.rs 的预计算一致。
+        let cube_entry = |binding: u32| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let ibl_bgl = self
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("wgpu ibl bgl"),
+                entries: &[
+                    cube_entry(0),
+                    cube_entry(1),
+                    BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
         let layout = self
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("wgpu pbr layout"),
-                bind_group_layouts: &[Some(&camera_bgl), Some(&material_bgl), Some(&lights_bgl)],
+                bind_group_layouts: &[
+                    Some(&camera_bgl),
+                    Some(&material_bgl),
+                    Some(&lights_bgl),
+                    Some(&ibl_bgl),
+                ],
                 immediate_size: PUSH_CONSTANT_SIZE,
             });
 
@@ -490,6 +545,7 @@ impl WgpuCore {
             camera_bgl,
             material_bgl,
             lights_bgl,
+            ibl_bgl,
             tonemap_bgl,
             tonemap_sampler,
             layout,
@@ -510,6 +566,12 @@ impl WgpuCore {
         self.create_default_textures()?;
         // 默认材质（白色）随管线创建，供无效/缺失材质句柄回退。
         self.create_default_material()?;
+        // BGL 随 surface 格式重建；IBL 资源常驻，只需重建 bind group。
+        if self.ibl_resources.is_none() {
+            ibl::create_default_ibl(self)?;
+        } else {
+            ibl::rebuild_ibl_bind_group(self)?;
+        }
         Ok(())
     }
 }

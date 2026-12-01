@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use mir_image::{ImageData, Ktx2Data};
+use mir_image::{HdrImageData, ImageData, Ktx2Data};
 use mir_render::{MaterialData, MeshData};
 
 use crate::AssetId;
@@ -22,6 +22,8 @@ pub enum NativeAsset {
     Material(MaterialData),
     Image(ImageData),
     Ktx2(Ktx2Data),
+    /// equirect HDR 图像（线性 RGBA16F，M5 批次 E）。
+    Hdr(HdrImageData),
     Audio(AudioData),
     /// 场景快照字节（由 `mir-scene` 版本化编码产生）。
     Scene(Vec<u8>),
@@ -62,6 +64,7 @@ define_asset!(MeshAsset, "mesh", Mesh, MeshData);
 define_asset!(MaterialAsset, "material", Material, MaterialData);
 define_asset!(ImageAsset, "image", Image, ImageData);
 define_asset!(Ktx2Asset, "ktx2", Ktx2, Ktx2Data);
+define_asset!(HdrAsset, "hdr", Hdr, HdrImageData);
 define_asset!(AudioAsset, "audio", Audio, AudioData);
 define_asset!(SceneAsset, "scene", Scene, Vec<u8>);
 

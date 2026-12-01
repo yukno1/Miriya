@@ -213,6 +213,17 @@ impl TextureHandle {
     }
 }
 
+/// 校验 IBL 环境贴图（M5 批次 E）：单 mip RGBA16F equirect 数据。
+pub(crate) fn validate_environment_data(data: &TextureData) -> Result<(), String> {
+    if data.format != ImageFormat::R16G16B16A16Sfloat {
+        return Err("IBL 环境贴图必须是 R16G16B16A16Sfloat".to_string());
+    }
+    if data.width == 0 || data.height == 0 || data.mip_data.len() != 1 {
+        return Err("IBL 环境贴图需要单 mip 且尺寸非零".to_string());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +392,23 @@ mod tests {
         assert_eq!(mip_level_count(1, 1), 1);
         assert_eq!(mip_dimension(1080, 1), 540);
         assert_eq!(mip_dimension(1080, 20), 1);
+    }
+
+    #[test]
+    fn environment_data_requires_rgba16f_single_mip() {
+        let rgba8 = TextureData::from_rgba8(1, 1, vec![0; 4]).unwrap();
+        assert!(validate_environment_data(&rgba8).is_err());
+        let hdr = TextureData::new(
+            ImageFormat::R16G16B16A16Sfloat,
+            1,
+            1,
+            vec![MipRange {
+                offset: 0,
+                length: 8,
+            }],
+            vec![0; 8],
+        )
+        .unwrap();
+        assert!(validate_environment_data(&hdr).is_ok());
     }
 }

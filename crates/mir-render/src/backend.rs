@@ -4,7 +4,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::frame::{CameraFrame, DrawInstance, LightData};
 use crate::vulkan::VulkanCore;
-use crate::wgpu::WgpuCore;
+use crate::wgpu::{WgpuCore, set_environment_ibl};
 use crate::{
     MaterialData, MaterialHandle, MeshData, MeshHandle, RenderInitError, RendererStatus,
     TextureData, TextureHandle,
@@ -194,6 +194,14 @@ impl ActiveBackend {
         match self {
             Self::Wgpu(core) => core.set_lights(lights),
             Self::Vulkan(_) => {}
+        }
+    }
+
+    /// 设置 IBL 环境贴图（M5 批次 E）：wgpu 预计算；Vulkan 回退路径保持半球环境项。
+    pub(crate) fn set_environment(&mut self, data: &TextureData) -> Result<(), String> {
+        match self {
+            Self::Wgpu(core) => set_environment_ibl(core, data),
+            Self::Vulkan(_) => Ok(()),
         }
     }
 

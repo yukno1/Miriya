@@ -12,8 +12,8 @@ mod registry;
 mod server;
 
 pub use asset::{
-    Asset, AssetState, AudioAsset, AudioData, Handle, ImageAsset, Ktx2Asset, MaterialAsset,
-    MeshAsset, NativeAsset, SceneAsset,
+    Asset, AssetState, AudioAsset, AudioData, Handle, HdrAsset, ImageAsset, Ktx2Asset,
+    MaterialAsset, MeshAsset, NativeAsset, SceneAsset,
 };
 pub use cache::AssetCache;
 pub use container::{ContainerHeader, decode, encode, encode_with_version};

@@ -28,6 +28,9 @@ Slang 提供 module/import、泛型与抽象，并可直接生成 SPIR-V，适�
 7. ADR 0004 的渲染管线、RenderGraph 与帧结构决策不变，仅第 5 条着色器语言决策由本 ADR 取代。
 8. ~~单 `.spv` 多入口延后~~ **已完成（2026-11-24）**：随 M2 RenderGraph 重构落地，`slangc
    -fvk-use-entrypoint-name` 单文件编译，Rust 侧单 ShaderModule 按入口名绑定。
+9. **2026-11-30（M5 批次 E）**：新增 `shaders/ibl/{env_convert,irradiance,prefilter,brdf}.slang`
+   四个一次性预计算着色器，沿用 `#include ../common/common.slang` 与全屏三角形顶点入口，
+   继续单 `.spv` 双入口离线编译、CI 重生成校验与 naga 单测。
 
 ## 替代方案
 

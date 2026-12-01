@@ -24,6 +24,9 @@
    > `build_frame_graph_hdr()` 声明 `geometry(HDR transient) → tonemap → swapchain` 两 pass，
    > DOT 同步显示采样边、布局转换与 transient 别名。Vulkan 回退路径仍走原单 pass 图（新特性暂停开发）。
    > 色调映射输出为线性 ACES 值，依赖 sRGB surface 的硬件 OETF，不做手动 gamma（避免双重转换）。
+   > 追记（2026-11-30，M5 批次 E）：IBL 的 equirect→cubemap、irradiance、prefiltered 与 BRDF LUT
+   > 是启动时一次性预计算，提交后等待 GPU 完成并常驻显存，不进入每帧 RenderGraph（仍为 15 pass）；
+   > wgpu 的 PBR pass 使用全局 set 3 采样这些产物，Vulkan 回退路径不启用。
 3. **数据解耦**：`extract` 阶段把 ECS 转成纯帧数据（相机、光源、实例、材质），`mir-render` 不访问 ECS、不依赖 `mir-scene`。
 4. **Vulkan 1.3 特性**：dynamic rendering、synchronization2、timeline semaphore、descriptor indexing；
    自研显存子分配器（块/池/延迟回收），不引入 `ash`/VMA 之外的第三方 RHI。

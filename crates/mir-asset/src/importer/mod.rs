@@ -65,6 +65,26 @@ impl Importer for Ktx2Importer {
     }
 }
 
+/// HDR（Radiance RGBE）→ 线性 RGBA16F 纯数据。
+pub struct HdrImporter;
+
+impl Importer for HdrImporter {
+    fn type_tag(&self) -> &'static str {
+        "hdr"
+    }
+
+    fn import(
+        &self,
+        bytes: &[u8],
+        _path: &Path,
+        _report: &mut ImportReport,
+    ) -> Result<NativeAsset> {
+        let hdr = mir_image::decode_hdr(bytes)
+            .map_err(|error| AssetError::Corrupt(format!("HDR: {error}")))?;
+        Ok(NativeAsset::Hdr(hdr))
+    }
+}
+
 /// 按类型标签分派导入器。
 pub fn import_by_tag(
     type_tag: &str,
@@ -77,6 +97,7 @@ pub fn import_by_tag(
         "material" => gltf::GltfMaterialImporter.import(bytes, path, report),
         "image" => PngImporter.import(bytes, path, report),
         "ktx2" => Ktx2Importer.import(bytes, path, report),
+        "hdr" => HdrImporter.import(bytes, path, report),
         "audio" => audio::AudioImporter.import(bytes, path, report),
         "scene" => Ok(NativeAsset::Scene(bytes.to_vec())),
         other => Err(AssetError::Unsupported(format!("未知资产类型：{other}"))),
@@ -95,6 +116,7 @@ pub fn type_tag_from_path(path: &Path) -> Result<&'static str> {
         "glb" | "gltf" => Ok("mesh"),
         "png" => Ok("image"),
         "ktx2" => Ok("ktx2"),
+        "hdr" => Ok("hdr"),
         "wav" | "ogg" => Ok("audio"),
         "mimap" => Ok("scene"),
         "miasset" => Err(AssetError::Unsupported(
@@ -103,5 +125,24 @@ pub fn type_tag_from_path(path: &Path) -> Result<&'static str> {
         other => Err(AssetError::Unsupported(format!(
             "不支持的资产扩展名：{other}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hdr_extension_dispatches_to_linear_data() {
+        assert_eq!(type_tag_from_path(Path::new("studio.hdr")).unwrap(), "hdr");
+        let bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x80\x80\x80";
+        let mut report = ImportReport::default();
+        let asset = import_by_tag("hdr", bytes, Path::new("studio.hdr"), &mut report).unwrap();
+        let NativeAsset::Hdr(hdr) = asset else {
+            panic!("HDR 导入应产出 NativeAsset::Hdr");
+        };
+        assert_eq!((hdr.width, hdr.height), (1, 1));
+        assert_eq!(hdr.rgba16f.len(), 4);
+        assert_eq!(report.type_tag, "");
     }
 }

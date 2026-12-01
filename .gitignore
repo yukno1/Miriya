@@ -7,3 +7,4 @@ managed/**/obj/
 .vs/
 .idea/
 .codebuddy/
+.github/
