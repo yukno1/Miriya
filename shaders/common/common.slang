@@ -27,6 +27,58 @@ float3 fresnel_schlick(float vog, float3 f0)
     return f0 + (1.0 - f0) * pow(1.0 - vog, 5.0);
 }
 
+// M5 批次 F 级联阴影 UBO（set 4 binding 0，288 B）。std140 布局与 frame.rs
+// shadow_ubo_bytes 一一对应：4 × mat4 + split_far[4] + params（enabled/bias/normal_bias/texel）。
+struct ShadowUbo
+{
+    float4x4 light_view_proj[4];
+    float4 split_far;
+    float4 params;
+};
+
+// 按视空间选择级联；返回 0..3，超出最后一级仍钳制到最后一级。
+uint shadow_cascade_index(float view_depth, float4 split_far)
+{
+    uint index = 0u;
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        if (view_depth > split_far[i])
+            index = i + 1u;
+    }
+    return min(index, 3u);
+}
+
+// 3×3 PCF：comparison sampler 由 wgpu 以 CompareFunction::LessEqual 创建。
+float shadow_pcf3(
+    Texture2D<float> map0,
+    Texture2D<float> map1,
+    Texture2D<float> map2,
+    Texture2D<float> map3,
+    SamplerComparisonState shadow_sampler,
+    uint cascade,
+    float2 uv,
+    float compare_depth,
+    float texel)
+{
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y)
+    {
+        for (int x = -1; x <= 1; ++x)
+        {
+            float2 offset = float2(float(x), float(y)) * texel;
+            if (cascade == 0u)
+                sum += map0.SampleCmpLevelZero(shadow_sampler, uv + offset, compare_depth);
+            else if (cascade == 1u)
+                sum += map1.SampleCmpLevelZero(shadow_sampler, uv + offset, compare_depth);
+            else if (cascade == 2u)
+                sum += map2.SampleCmpLevelZero(shadow_sampler, uv + offset, compare_depth);
+            else
+                sum += map3.SampleCmpLevelZero(shadow_sampler, uv + offset, compare_depth);
+        }
+    }
+    return sum / 9.0;
+}
+
 // ACES filmic 色调映射（M5 批次 C）：输入线性 HDR，输出线性显示值。
 // surface 为 sRGB 时由硬件完成线性→sRGB 转换，这里不做 gamma，避免双重转换。
 float3 aces_filmic(float3 x)

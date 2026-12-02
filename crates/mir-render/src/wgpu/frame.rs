@@ -7,7 +7,7 @@ use wgpu::{
 
 use crate::frame::{
     CAMERA_UBO_SIZE, CameraFrame, LIGHTS_UBO_SIZE, LightData, MAX_FRAMES_IN_FLIGHT,
-    lights_ubo_bytes,
+    lights_ubo_bytes, shadow_ubo_bytes,
 };
 
 use super::WgpuCore;
@@ -97,5 +97,17 @@ impl WgpuCore {
         let bytes = lights_ubo_bytes(lights);
         let buffer = &self.camera_frames[self.frame_index].light_buffer;
         self.queue.write_buffer(buffer, 0, &bytes);
+    }
+
+    /// 写入当前帧级联阴影 UBO（M5 批次 F）：4 × mat4 + splits + params。
+    pub(crate) fn write_shadows(&mut self) {
+        let bytes = shadow_ubo_bytes(&self.shadows);
+        let buffer = self
+            .shadow_resources
+            .as_ref()
+            .expect("CSM 资源未初始化")
+            .ubo
+            .clone();
+        self.queue.write_buffer(&buffer, 0, &bytes);
     }
 }

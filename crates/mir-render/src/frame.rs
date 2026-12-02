@@ -109,6 +109,77 @@ pub(crate) fn lights_ubo_bytes(lights: &[LightData]) -> [u8; LIGHTS_UBO_SIZE] {
     bytes
 }
 
+/// 级联阴影数量（M5 批次 F，两后端共享的纯数据契约）。
+pub const SHADOW_CASCADE_COUNT: usize = 4;
+/// 级联阴影图边长（wgpu 路径固定尺寸，不随交换链重建）。
+pub const SHADOW_MAP_SIZE: u32 = 1024;
+/// 单个级联在 std140 UBO 中的步长：mat4（64 B）。
+pub(crate) const SHADOW_MATRIX_STRIDE: usize = 64;
+/// 阴影 UBO 总长：4 × mat4（256 B）+ split_far[4]（16 B）+ params（16 B）。
+pub(crate) const SHADOW_UBO_SIZE: usize = 256 + 16 + 16;
+
+/// 单个级联的纯数据描述：光源空间 view-projection + 该级覆盖的视空间远端距离。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowCascadeData {
+    pub light_view_proj: Mat4,
+    /// 视空间距离，单位厘米（ADR-0003）。
+    pub split_far: f32,
+}
+
+/// 本帧级联阴影数据（M5 批次 F）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowData {
+    pub enabled: bool,
+    pub cascades: [ShadowCascadeData; SHADOW_CASCADE_COUNT],
+    /// 深度偏置（光源空间 NDC）。
+    pub bias: f32,
+    /// 沿法线方向的世界空间偏置，单位厘米。
+    pub normal_bias: f32,
+}
+
+impl Default for ShadowData {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cascades: std::array::from_fn(|_| ShadowCascadeData {
+                light_view_proj: Mat4::IDENTITY,
+                split_far: 0.0,
+            }),
+            bias: 0.00002,
+            normal_bias: 1.0,
+        }
+    }
+}
+
+/// 把本帧阴影数据写入 set 4 UBO 的 std140 字节布局。
+///
+/// 布局：`light_view_proj[4]` @0..256、`split_far[4]` @256..272、
+/// `params` @272..288（enabled / bias / normal_bias / shadow texel）。
+pub(crate) fn shadow_ubo_bytes(data: &ShadowData) -> [u8; SHADOW_UBO_SIZE] {
+    fn write_f32(bytes: &mut [u8; SHADOW_UBO_SIZE], offset: usize, value: f32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    let mut bytes = [0_u8; SHADOW_UBO_SIZE];
+    for (slot, cascade) in data.cascades.iter().enumerate() {
+        let base = slot * SHADOW_MATRIX_STRIDE;
+        for (index, value) in cascade
+            .light_view_proj
+            .to_cols_array()
+            .into_iter()
+            .enumerate()
+        {
+            write_f32(&mut bytes, base + index * 4, value);
+        }
+        write_f32(&mut bytes, 256 + slot * 4, cascade.split_far);
+    }
+    write_f32(&mut bytes, 272, if data.enabled { 1.0 } else { 0.0 });
+    write_f32(&mut bytes, 276, data.bias);
+    write_f32(&mut bytes, 280, data.normal_bias);
+    write_f32(&mut bytes, 284, 1.0 / SHADOW_MAP_SIZE as f32);
+    bytes
+}
+
 /// 后处理 UBO（M5 批次 D）：`view_proj` 64 B + `inv_view_proj` 64 B +
 /// `screen_params` 16 B + `ao_params` 16 B，共 160 B。
 /// 每个后处理 pass 单独写一份，`screen_params.zw` 为该 pass 的输入 texel。
@@ -274,5 +345,42 @@ mod tests {
         let lights = vec![LightData::default(); MAX_LIGHTS + 3];
         let bytes = lights_ubo_bytes(&lights);
         assert_eq!(u32::from_ne_bytes(bytes[0..4].try_into().unwrap()), 8);
+    }
+
+    #[test]
+    fn shadow_ubo_layout_matches_std140() {
+        assert_eq!(SHADOW_CASCADE_COUNT, 4);
+        assert_eq!(SHADOW_UBO_SIZE, 288);
+        let mut data = ShadowData {
+            enabled: true,
+            bias: 0.25,
+            normal_bias: 4.0,
+            ..ShadowData::default()
+        };
+        data.cascades[1].split_far = 1234.0;
+        data.cascades[2].light_view_proj =
+            Mat4::from_translation(mir_math::Vec3::new(8.0, 0.0, 0.0));
+        let bytes = shadow_ubo_bytes(&data);
+        assert_eq!(f32::from_ne_bytes(bytes[272..276].try_into().unwrap()), 1.0);
+        assert_eq!(
+            f32::from_ne_bytes(bytes[276..280].try_into().unwrap()),
+            0.25
+        );
+        assert_eq!(f32::from_ne_bytes(bytes[280..284].try_into().unwrap()), 4.0);
+        assert_eq!(
+            f32::from_ne_bytes(bytes[256 + 4..256 + 8].try_into().unwrap()),
+            1234.0
+        );
+        assert_eq!(
+            f32::from_ne_bytes(
+                bytes[2 * SHADOW_MATRIX_STRIDE + 12 * 4..2 * SHADOW_MATRIX_STRIDE + 13 * 4]
+                    .try_into()
+                    .unwrap(),
+            ),
+            8.0
+        );
+        assert!(
+            (f32::from_ne_bytes(bytes[284..288].try_into().unwrap()) - 1.0 / 1024.0).abs() < 1e-9
+        );
     }
 }

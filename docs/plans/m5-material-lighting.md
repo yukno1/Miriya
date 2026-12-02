@@ -1,7 +1,7 @@
 # M5 任务清单（材质与光照：纹理 → 材质绑定/多光源 → RenderGraph 多 pass → Bloom/SSAO → IBL → CSM → v0.3 PBR Scene）
 
 - 日期：2026-11-27（批次 0：计划与复核同日完成）
-- 状态：**批次 A–E 完成；批次 B–E 的 wgpu 路径完成（R-04–R-13，Gate 2–4 的 wgpu 侧通过；Gate 4 的 CSM 待批次 F）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D 及遗留目视补跑、批次 E IBL 预计算）
+- 状态：**批次 A–F 完成；批次 B–F 的 wgpu 路径完成（R-04–R-15，Gate 2–4 的 wgpu 侧通过；Gate 5–7 待批次 G）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D 及遗留目视补跑、批次 E IBL 预计算；2026-12-01 批次 F CSM）
 - 上游依据：`README.md` §8.2（M5）/ §8.3（v0.3 PBR Scene）/ §9.6 / §14.2；
   `docs/plans/m2-remaining.md`（RenderGraph/子分配器/材质雏形交接）、`docs/plans/m4-asset-pipeline.md` §5（M5 交接清单）；
   ADR-0004（RenderGraph）、ADR-0011（Slang）、ADR-0012（帧数据/提交边界）、ADR-0013（资产管线）、
@@ -145,9 +145,9 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | **R-12** | equirect→cubemap conversion + irradiance/prefiltered/BRDF LUT 一次性预计算（独立命令缓冲 + wait_for_gpu） | R-09 | 2.0 | **wgpu 完成**：64² cubemap、32² irradiance、128²/5 mip prefiltered、512² BRDF LUT，常驻资源计入 allocated；Vulkan 未启用 |
 | **R-13** | pbr.slang IBL 项接入（替换固定半球环境项）+ 环境贴图资产链路（HDR/equirect 导入 → TextureData） | R-12 | 2.0 | **wgpu 完成**：Radiance RGBE `.hdr` 导入 → `.miasset` → RGBA16F `TextureData`，set 3 全局环境；IBL 开/关 PSNR 27.2 dB |
 | **批次 E 小计** | | | **4.0** | Gate 4（IBL 目视通过；CSM 待 F） |
-| **R-14** | shadow map 4 级联（D32Sfloat transient）+ depth-only shadow pass + 光照 UBO shadow 矩阵扩展 | R-13 | 2.0 | 深度采样 barrier 正确；校验层 0 error |
-| **R-15** | 主 pass 级联选择 + 3×3 PCF + split 调参 | R-14 | 1.5 | 阴影边缘无 banding；近远过渡可接受 |
-| **批次 F 小计** | | | **3.5** | Gate 4（CSM） |
+| **R-14** | shadow map 4 级联（D32Sfloat transient）+ depth-only shadow pass + 光照 UBO shadow 矩阵扩展 | R-13 | 2.0 | **wgpu 完成**：4 × 1024² 常驻深度图、4 条 depth-only pass、set 4 ShadowUbo + 深度图 + comparison sampler；Vulkan 未启用 |
+| **R-15** | 主 pass 级联选择 + 3×3 PCF + split 调参 | R-14 | 1.5 | **wgpu 完成**：世界距离选级联、3×3 PCF、split 混合；阴影开/关 PSNR 33.6 dB，中心物体投影可辨 |
+| **批次 F 小计** | | | **3.5** | Gate 4（CSM wgpu 侧通过；Vulkan 侧待恢复开发后补验） |
 | **R-16** | v0.3 演示场景：GLB 资产（网格+材质+纹理）异步加载接入 + 程序化回退保留 | R-15 | 1.5 | 资产就绪切换场景；headless/校验层不退化 |
 | **R-17** | Gate 1–7 全跑 + 性能记录（1080p 600 帧 FPS、每 pass 耗时）+ README/ADR-0004/0011/0012 同步 | R-16 | 1.0 | §6 验收记录表填满；Gate 全过 |
 | **批次 G 小计** | | | **2.5** | Gate 6/7 |
@@ -217,8 +217,12 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | 批次 E 窗口/headless | `--backend wgpu --frames 120 --stats --validation`；`--headless --frames 1000 --no-validation` | ✅ wgpu 120 帧 56.4–58.3 FPS，15 条 pass 耗时正常；校验层 0 error；IBL 资产就绪日志出现；headless 1000 帧无回归 | 2026-11-30 |
 | Vulkan 回退 | `--backend vulkan --frames 120` | ⚠️ 57.9 FPS 无渲染帧错误；出现 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396`，已在 HEAD 基线工作树复现，属既有问题、与本批无关 | 2026-11-30 |
 | 批次 E Gate 4 IBL 目视 | IBL 开/关窗口截图对比（同一机位/分辨率） | ✅ 开关差异明显（PSNR 27.2 dB）：关闭时圆环为棕色均匀反射、立方体颜色饱和；开启后圆环呈冷色天空反射、金属球出现亮带高光，立方体受环境光去饱和 | 2026-11-30 |
-| IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | ✅ SSAO/Bloom/ACES/IBL 已目视确认；CSM 待批次 F 实现后补验 | |
-| v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | ⏳ 仍为程序化回退场景；HDR 环境已接入，GLB 场景待批次 G | |
+| 批次 F 格式/静态/单测 | `cargo fmt --all -- --check`；clippy `-D warnings`；`cargo test --workspace` | ✅ 全绿；新增 ShadowUBO 布局、RenderGraph 阴影依赖、naga `shadow.spv` 校验 | 2026-12-01 |
+| 批次 F 着色器 | `slangc`（`-I shaders`）→ `spirv-val`；naga 校验；本地重现性检查（CI 已取消） | ✅ 新增 `shadow.spv` 与修改后的 `pbr_wgpu.spv` 全部通过；全部 `.spv` 重生成后 sha256 一致 | 2026-12-01 |
+| 批次 F 窗口/headless/校验层 | `--backend wgpu --frames 120 --stats --validation --graph-dump`；`--headless --frames 1000 --no-validation` | ✅ wgpu 120 帧 54.3–58.0 FPS，19 条 pass 耗时正常；校验层 0 error；headless 1000 帧无回归 | 2026-12-01 |
+| 批次 F Gate 4 CSM 目视 | 阴影开/关同一机位截图对比 | ✅ PSNR 33.6 dB；中心圆环与立方体表面可见阴影可见性变化，3×3 PCF 边缘连续；地面投影受当前机位/光照角度影响较弱，未观察到 acne 或级联 banding | 2026-12-01 |
+| IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | ✅ SSAO/Bloom/ACES/IBL/CSM 均已目视确认 | 2026-12-01 |
+| v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | ⏳ 仍为程序化回退场景；HDR 环境与 CSM 已接入，GLB 场景待批次 G | |
 
 ## 9. 执行记录
 
@@ -353,4 +357,20 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
   `proc-macro2` 清理 probe 目录的权限问题阻断，未取得数据。
 - **Gate 4 状态**：SSAO/Bloom/ACES/IBL 目视均通过；CSM 待批次 F，v0.3 GLB 场景待批次 G。
 
-- **仍未执行**：CSM 效果对比（批次 F）、v0.3 GLB 场景目视（批次 G）、release 1080p 性能。
+### 2026-12-01：批次 F——CSM 级联阴影（wgpu 完成，Vulkan 延后；R-14/R-15）
+
+- **R-14 资源与 pass**：`wgpu/shadow.rs` 创建 4 张 1024² `Depth32Float` 常驻阴影图、comparison sampler、288 B ShadowUbo
+  与两套 bind group（阴影 pass set 0 / PBR set 4）；`graph.rs` 增加 4 条 `shadow_cascadeN` depth-only pass，
+  `main_geometry` 采样 4 张阴影图，`--graph-dump` 从 15 pass 增至 19 pass。
+- **R-15 着色与调参**：新增 `shaders/shadow/shadow.slang`（仅 vertexMain），`common.slang` 增加级联选择/3×3 PCF，
+  `pbr_wgpu.slang` 按世界距离选级联并在 split 附近混合；演示场景用现有 cube 缩放成地面接收体，
+  方向光调至斜角、bias 按正交深度范围校准为 0.00002。
+- **纯数据契约**：`frame.rs` 新增 `ShadowData`/`ShadowCascadeData` 与 `RenderContext::set_shadows`；
+  `mir-math` 新增 `Mat4::orthographic`，`mir-scene::Camera` 提供 `shadow_cascade_matrices`，
+  Vulkan 回退路径忽略该数据。
+- **验收**：fmt/clippy/`cargo test --workspace` 全绿；`shadow.spv` 与 `pbr_wgpu.spv` 经 slangc/spirv-val/naga；
+  wgpu 120 帧校验层 0 error、19 条 pass 耗时正常；headless 1000 帧无回归；阴影开/关 PSNR 33.6 dB。
+  Vulkan 回退仍有 HEAD 基线存在的纹理上传校验错误；release 1080p 仍被 `proc-macro2` probe 目录权限问题阻断。
+- **Gate 4 状态**：SSAO/Bloom/ACES/IBL/CSM wgpu 侧目视均通过；v0.3 GLB 场景待批次 G。
+
+- **仍未执行**：v0.3 GLB 场景目视（批次 G）、release 1080p 性能、Gate 5–7 全量验收。

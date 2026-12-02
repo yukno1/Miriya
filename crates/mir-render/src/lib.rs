@@ -21,7 +21,10 @@ mod vulkan;
 mod wgpu;
 
 pub use backend::{BackendKind, BackendPreference};
-pub use frame::{CameraFrame, InstanceData, LightData, LightKind};
+pub use frame::{
+    CameraFrame, InstanceData, LightData, LightKind, SHADOW_CASCADE_COUNT, SHADOW_MAP_SIZE,
+    ShadowCascadeData, ShadowData,
+};
 pub use geometry::{cube, sphere, torus};
 pub use material::{MaterialData, MaterialHandle};
 pub use mesh::{MeshData, MeshHandle, Vertex};
@@ -129,6 +132,8 @@ pub struct RenderContext {
     draws: Vec<frame::DrawInstance>,
     /// 本帧光源（M5 批次 B）；空切片表示只使用环境项。
     lights: Vec<LightData>,
+    /// 本帧级联阴影（M5 批次 F）；默认 disabled，不影响未接入场景。
+    shadows: ShadowData,
     frame_error: Option<String>,
     validation: bool,
     /// 每帧把 RenderGraph 依赖图 dump 成 DOT 文件（批次 B R-05）。
@@ -150,6 +155,7 @@ impl RenderContext {
             camera: CameraFrame::default(),
             draws: Vec::new(),
             lights: Vec::new(),
+            shadows: ShadowData::default(),
             frame_error: None,
             validation: default_validation(),
             graph_dump: false,
@@ -333,6 +339,13 @@ impl RenderContext {
         self.lights.extend_from_slice(lights);
     }
 
+    /// 本帧级联阴影（M5 批次 F，set 4 UBO + 4 张深度图）。
+    ///
+    /// `ShadowData::default()` 关闭阴影并保留原光照外观；Vulkan 回退路径忽略该数据。
+    pub fn set_shadows(&mut self, shadows: &ShadowData) {
+        self.shadows = *shadows;
+    }
+
     /// 提交一次绘制：网格句柄 + 实例数据（同一网格可提交多次）。
     ///
     /// 使用渲染层内置默认材质（白色 Lambert）；带材质的提交见 [`RenderContext::submit_with_material`]。
@@ -449,6 +462,7 @@ impl RenderContext {
         if let Some(backend) = self.backend.as_mut() {
             // 每帧同步光照：未调用 set_lights 时清空，避免沿用上一帧的数据。
             backend.set_lights(&self.lights);
+            backend.set_shadows(&self.shadows);
             if let Err(error) = backend.render_frame(
                 self.clear_color,
                 self.width,
@@ -506,6 +520,28 @@ mod tests {
             include_bytes!("../../../shaders/pbr/pbr_wgpu.spv"),
             "pbr_wgpu.spv",
         );
+    }
+
+    #[test]
+    fn shadow_spirv_is_accepted_by_naga() {
+        let spirv = include_bytes!("../../../shaders/shadow/shadow.spv");
+        let module = ::wgpu::naga::front::spv::parse_u8_slice(spirv, &Default::default())
+            .unwrap_or_else(|error| panic!("naga 应能解析 shadow.spv: {error:?}"));
+        assert!(module.entry_points.iter().any(|entry| {
+            entry.name == "vertexMain" && entry.stage == ::wgpu::naga::ShaderStage::Vertex
+        }));
+        assert!(
+            !module
+                .entry_points
+                .iter()
+                .any(|entry| entry.name == "fragmentMain")
+        );
+        ::wgpu::naga::valid::Validator::new(
+            ::wgpu::naga::valid::ValidationFlags::all(),
+            ::wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("naga 应能校验 shadow.spv: {error:?}"));
     }
 
     #[test]

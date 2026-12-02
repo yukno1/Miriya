@@ -27,6 +27,9 @@
    > 追记（2026-11-30，M5 批次 E）：IBL 的 equirect→cubemap、irradiance、prefiltered 与 BRDF LUT
    > 是启动时一次性预计算，提交后等待 GPU 完成并常驻显存，不进入每帧 RenderGraph（仍为 15 pass）；
    > wgpu 的 PBR pass 使用全局 set 3 采样这些产物，Vulkan 回退路径不启用。
+   > 追记（2026-12-01，M5 批次 F）：CSM 的 4 条 depth-only shadow pass 进入每帧 RenderGraph，
+   > `main_geometry` 声明对 4 张 D32Sfloat 阴影图的采样读，DOT/pass 数由 15 增至 19；
+   > 阴影图本身为固定 1024² 常驻资源，不随交换链重建。Vulkan 回退路径仍不启用。
 3. **数据解耦**：`extract` 阶段把 ECS 转成纯帧数据（相机、光源、实例、材质），`mir-render` 不访问 ECS、不依赖 `mir-scene`。
 4. **Vulkan 1.3 特性**：dynamic rendering、synchronization2、timeline semaphore、descriptor indexing；
    自研显存子分配器（块/池/延迟回收），不引入 `ash`/VMA 之外的第三方 RHI。

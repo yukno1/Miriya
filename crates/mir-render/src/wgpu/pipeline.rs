@@ -20,6 +20,7 @@ use crate::mesh::Vertex;
 
 use super::WgpuCore;
 use super::ibl;
+use super::shadow;
 
 /// 管线与描述符布局；相机/材质 bind group 由 frame.rs / resources.rs 创建。
 pub(crate) struct PipelineResources {
@@ -28,6 +29,12 @@ pub(crate) struct PipelineResources {
     pub(crate) lights_bgl: BindGroupLayout,
     /// M5 批次 E：PBR set 3（IBL 环境贴图 + 参数）。
     pub(crate) ibl_bgl: BindGroupLayout,
+    /// M5 批次 F：阴影 pass set 0（仅 ShadowUbo）。
+    pub(crate) shadow_view_bgl: BindGroupLayout,
+    /// M5 批次 F：PBR set 4（ShadowUbo + 4 张深度图 + comparison sampler）。
+    pub(crate) shadow_sample_bgl: BindGroupLayout,
+    /// M5 批次 F：depth-only 阴影管线。
+    pub(crate) shadow_pipeline: RenderPipeline,
     /// tonemap 的 set 0（HDR 纹理 + sampler），由 `recreate_hdr` 生成 bind group。
     pub(crate) tonemap_bgl: BindGroupLayout,
     #[allow(dead_code)] // 由 HDR bind group 持有；保留以免提前释放。
@@ -174,6 +181,73 @@ impl WgpuCore {
             })
     }
 
+    /// M5 批次 F：depth-only CSM 管线；只写深度，无 fragment 阶段与颜色附件。
+    fn create_shadow_pipeline(&self, shadow_view_bgl: &BindGroupLayout) -> RenderPipeline {
+        let module = self.device.create_shader_module(wgpu::include_spirv!(
+            "../../../../shaders/shadow/shadow.spv"
+        ));
+        let layout = self
+            .device
+            .create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("wgpu shadow layout"),
+                bind_group_layouts: &[Some(shadow_view_bgl)],
+                immediate_size: PUSH_CONSTANT_SIZE,
+            });
+        self.device
+            .create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("wgpu csm depth only"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some("vertexMain"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(VertexBufferLayout {
+                        array_stride: Vertex::SIZE as u64,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &[
+                            VertexAttribute {
+                                format: VertexFormat::Float32x3,
+                                offset: 0,
+                                shader_location: 0,
+                            },
+                            VertexAttribute {
+                                format: VertexFormat::Float32x3,
+                                offset: 12,
+                                shader_location: 1,
+                            },
+                            VertexAttribute {
+                                format: VertexFormat::Float32x3,
+                                offset: 24,
+                                shader_location: 2,
+                            },
+                        ],
+                    })],
+                },
+                fragment: None,
+                primitive: PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: FrontFace::Cw,
+                    // 光源空间绕序可能与主 pass 相反；先关闭剔除避免漏影。
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: StencilState::default(),
+                    bias: DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
     pub(crate) fn init_pipeline(&mut self) -> Result<(), String> {
         let module = self
             .device
@@ -297,6 +371,57 @@ impl WgpuCore {
                 ],
             });
 
+        // M5 批次 F：阴影 pass 的 set 0 只绑定 ShadowUbo；主 PBR 的 set 4 额外采样深度图。
+        let shadow_view_bgl = self
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("wgpu shadow view bgl"),
+                entries: &[BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+        let mut shadow_sample_entries = vec![BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }];
+        for binding in 1..=4_u32 {
+            shadow_sample_entries.push(BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+        shadow_sample_entries.push(BindGroupLayoutEntry {
+            binding: 5,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Comparison),
+            count: None,
+        });
+        let shadow_sample_bgl = self
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("wgpu shadow sample bgl"),
+                entries: &shadow_sample_entries,
+            });
+
         let layout = self
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -306,6 +431,7 @@ impl WgpuCore {
                     Some(&material_bgl),
                     Some(&lights_bgl),
                     Some(&ibl_bgl),
+                    Some(&shadow_sample_bgl),
                 ],
                 immediate_size: PUSH_CONSTANT_SIZE,
             });
@@ -323,6 +449,7 @@ impl WgpuCore {
             TextureFormat::Rgba16Float,
             "wgpu pbr (hdr)",
         );
+        let shadow_pipeline = self.create_shadow_pipeline(&shadow_view_bgl);
 
         // 全屏 tonemap：set 0 = HDR 纹理 + sampler，无顶点缓冲、无 push constants。
         let tonemap_module = self
@@ -546,6 +673,9 @@ impl WgpuCore {
             material_bgl,
             lights_bgl,
             ibl_bgl,
+            shadow_view_bgl,
+            shadow_sample_bgl,
+            shadow_pipeline,
             tonemap_bgl,
             tonemap_sampler,
             layout,
@@ -571,6 +701,9 @@ impl WgpuCore {
             ibl::create_default_ibl(self)?;
         } else {
             ibl::rebuild_ibl_bind_group(self)?;
+        }
+        if self.shadow_resources.is_some() {
+            shadow::rebuild_shadow_bind_group(self)?;
         }
         Ok(())
     }

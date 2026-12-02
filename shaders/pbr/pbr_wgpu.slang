@@ -12,6 +12,8 @@
 // - LightsUbo：set 2 binding 0，16 B 头 + 8 × 64 B，共 528 B（frame.rs lights_ubo_bytes）
 // - IBL：set 3 binding 0/1 = irradiance / prefiltered cubemap，binding 2 = BRDF LUT，
 //   binding 3 = sampler，binding 4 = IblUbo（x enabled / y intensity / z maxMip / w pad）
+// - CSM：set 4 binding 0 = ShadowUbo，binding 1..4 = 4 张 Depth32Float 阴影图，
+//   binding 5 = comparison sampler（M5 批次 F，见 common.slang）
 // - PushConstants：model（64 B）+ tint（16 B），80 B
 
 #include "../common/common.slang"
@@ -87,6 +89,13 @@ struct IblUbo
 [[vk::binding(3, 3)]] SamplerState ibl_sampler;
 [[vk::binding(4, 3)]] ConstantBuffer<IblUbo> ibl;
 
+[[vk::binding(0, 4)]] ConstantBuffer<ShadowUbo> shadow;
+[[vk::binding(1, 4)]] Texture2D<float> shadow_map0;
+[[vk::binding(2, 4)]] Texture2D<float> shadow_map1;
+[[vk::binding(3, 4)]] Texture2D<float> shadow_map2;
+[[vk::binding(4, 4)]] Texture2D<float> shadow_map3;
+[[vk::binding(5, 4)]] SamplerComparisonState shadow_sampler;
+
 struct PushConstants
 {
     float4x4 model;
@@ -131,6 +140,51 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float3 f0 = lerp(float3(0.04, 0.04, 0.04), base_color, metallic);
 
     float nov = max(dot(n, v), 1e-4);
+
+    // M5 批次 F：计算方向光的级联阴影可见性；点光不参与阴影。
+    float shadow_visibility = 1.0;
+    // SV_Position.w 在片元阶段不保证是视空间深度；用世界距离选级联更可靠。
+    float view_depth = distance(camera.camera_position, input.world_pos);
+    if (shadow.params.x > 0.5)
+    {
+        uint cascade = shadow_cascade_index(view_depth, shadow.split_far);
+        float3 shadow_world = input.world_pos + n * shadow.params.z;
+        float4 light_clip = mul(shadow.light_view_proj[cascade], float4(shadow_world, 1.0));
+        float3 light_ndc = light_clip.xyz / max(light_clip.w, 1e-4);
+        float2 shadow_uv = light_ndc.xy * 0.5 + 0.5;
+        bool inside = shadow_uv.x >= 0.0 && shadow_uv.x <= 1.0
+            && shadow_uv.y >= 0.0 && shadow_uv.y <= 1.0
+            && light_ndc.z >= 0.0 && light_ndc.z <= 1.0;
+        if (inside)
+        {
+            shadow_visibility = shadow_pcf3(
+                shadow_map0, shadow_map1, shadow_map2, shadow_map3,
+                shadow_sampler, cascade, shadow_uv, light_ndc.z - shadow.params.y,
+                shadow.params.w);
+            // 临近 split 时与下一级混合，避免硬切换造成 banding。
+            if (cascade < 3u)
+            {
+                float4 next_clip =
+                    mul(shadow.light_view_proj[cascade + 1u], float4(shadow_world, 1.0));
+                float3 next_ndc = next_clip.xyz / max(next_clip.w, 1e-4);
+                float2 next_uv = next_ndc.xy * 0.5 + 0.5;
+                bool next_inside = next_uv.x >= 0.0 && next_uv.x <= 1.0
+                    && next_uv.y >= 0.0 && next_uv.y <= 1.0
+                    && next_ndc.z >= 0.0 && next_ndc.z <= 1.0;
+                if (next_inside)
+                {
+                    float next_visibility = shadow_pcf3(
+                        shadow_map0, shadow_map1, shadow_map2, shadow_map3,
+                        shadow_sampler, cascade + 1u, next_uv,
+                        next_ndc.z - shadow.params.y, shadow.params.w);
+                    float split = shadow.split_far[cascade];
+                    float blend = smoothstep(split * 0.85, split, view_depth);
+                    shadow_visibility = lerp(shadow_visibility, next_visibility, blend);
+                }
+            }
+        }
+    }
+
     uint count = min(lights.count_pad.x, 8u);
     float3 direct = float3(0.0, 0.0, 0.0);
     for (uint i = 0u; i < 8u; ++i)
@@ -163,11 +217,13 @@ float4 fragmentMain(VertexOutput input) : SV_Target
         float3 specular = d_ggx(noh, alpha)
             * visibility_smith(nov, nol, alpha)
             * fresnel_schlick(vog, f0);
+        float light_visibility = light.header.x == 0u ? shadow_visibility : 1.0;
         direct += (diffuse + specular)
             * light.color_intensity.rgb
             * light.color_intensity.a
             * attenuation
-            * nol;
+            * nol
+            * light_visibility;
     }
 
     float3 ambient;

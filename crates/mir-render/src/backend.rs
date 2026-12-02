@@ -2,7 +2,7 @@
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::frame::{CameraFrame, DrawInstance, LightData};
+use crate::frame::{CameraFrame, DrawInstance, LightData, ShadowData};
 use crate::vulkan::VulkanCore;
 use crate::wgpu::{WgpuCore, set_environment_ibl};
 use crate::{
@@ -193,6 +193,14 @@ impl ActiveBackend {
     pub(crate) fn set_lights(&mut self, lights: &[LightData]) {
         match self {
             Self::Wgpu(core) => core.set_lights(lights),
+            Self::Vulkan(_) => {}
+        }
+    }
+
+    /// 同步本帧级联阴影（M5 批次 F）：wgpu 写入 set 4；Vulkan 回退路径暂不使用新特性。
+    pub(crate) fn set_shadows(&mut self, shadows: &ShadowData) {
+        match self {
+            Self::Wgpu(core) => core.set_shadows(shadows),
             Self::Vulkan(_) => {}
         }
     }

@@ -87,6 +87,7 @@ impl WgpuCore {
         let lights = self.lights.clone();
         self.write_camera(camera);
         self.write_lights(&lights);
+        self.write_shadows();
         // 后处理 UBO 每帧刷新；不同 pass 的 screen_params.zw 指向各自输入 texel。
         for (index, (buffer, &(source_width, source_height))) in self
             .post_buffers
@@ -109,6 +110,7 @@ impl WgpuCore {
             .clone();
         let (
             hdr_pipeline,
+            shadow_pipeline,
             tonemap_pipeline,
             ssao_pipeline,
             ssao_blur_pipeline,
@@ -122,6 +124,7 @@ impl WgpuCore {
                 .ok_or_else(|| "管线未初始化".to_string())?;
             (
                 resources.hdr_pipeline.clone(),
+                resources.shadow_pipeline.clone(),
                 resources.tonemap_pipeline.clone(),
                 resources.ssao_pipeline.clone(),
                 resources.ssao_blur_pipeline.clone(),
@@ -175,6 +178,17 @@ impl WgpuCore {
             .ok_or_else(|| "IBL 资源未初始化".to_string())?
             .bind_group
             .clone();
+        let (shadow_views, shadow_view_bind_group, shadow_bind_group) = {
+            let resources = self
+                .shadow_resources
+                .as_ref()
+                .ok_or_else(|| "CSM 资源未初始化".to_string())?;
+            (
+                resources.views.clone(),
+                resources.view_bind_group.clone(),
+                resources.bind_group.clone(),
+            )
+        };
         let clear = Color {
             r: f64::from(clear_color[0]),
             g: f64::from(clear_color[1]),
@@ -197,6 +211,48 @@ impl WgpuCore {
                 None
             };
             match pass_desc.name.as_str() {
+                // M5 批次 F：depth-only 级联阴影 pass，写入对应的 Depth32Float 阴影图。
+                name if name.starts_with("shadow_cascade") => {
+                    let cascade: usize = name
+                        .trim_start_matches("shadow_cascade")
+                        .parse()
+                        .unwrap_or(usize::MAX);
+                    let Some(shadow_view) = shadow_views.get(cascade) else {
+                        continue;
+                    };
+                    let depth = RenderPassDepthStencilAttachment {
+                        view: shadow_view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(1.0),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some(&pass_desc.name),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(depth),
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&shadow_pipeline);
+                    pass.set_bind_group(0, &shadow_view_bind_group, &[]);
+                    for draw in draws {
+                        let Some(mesh) = self.meshes.get(draw.mesh.index(), draw.mesh.generation())
+                        else {
+                            continue;
+                        };
+                        let constants = PushConstants {
+                            model: draw.data.model.to_cols_array(),
+                            tint: [cascade as f32, 0.0, 0.0, 0.0],
+                        };
+                        pass.set_immediates(0, push_constant_bytes(&constants));
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        pass.set_index_buffer(mesh.index_buffer.slice(..), IndexFormat::Uint32);
+                        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    }
+                }
                 // 几何 pass：写入 HDR（alpha 为视空间深度）+ depth。
                 "main_geometry" => {
                     let color = RenderPassColorAttachment {
@@ -228,6 +284,7 @@ impl WgpuCore {
                     pass.set_bind_group(0, &camera_bind_group, &[]);
                     pass.set_bind_group(2, &light_bind_group, &[]);
                     pass.set_bind_group(3, &ibl_bind_group, &[]);
+                    pass.set_bind_group(4, &shadow_bind_group, &[]);
                     for draw in draws {
                         let Some(mesh) = self.meshes.get(draw.mesh.index(), draw.mesh.generation())
                         else {

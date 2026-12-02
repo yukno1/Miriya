@@ -6,6 +6,8 @@
 use mir_math::{Mat4, Quat, Vec2, Vec3};
 
 const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
+/// M5 批次 F 的级联数量（与 `mir-render::SHADOW_CASCADE_COUNT` 一致）。
+const SHADOW_CASCADE_COUNT: usize = 4;
 
 /// 透视相机：位置 + yaw/pitch，无 roll。
 ///
@@ -76,6 +78,93 @@ impl Camera {
     /// 提交给渲染层的 view-projection 矩阵。
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         self.projection(aspect) * self.view()
+    }
+
+    /// 计算 4 级 CSM 的光源空间 view-projection（M5 批次 F，ADR-0003 世界单位厘米）。
+    ///
+    /// `splits` 为阴影距离上的归一化分段，`light_direction` 指向光源；每级由视锥Slice
+    /// 的 8 个角点在世界空间求 AABB，再投影到光源正交空间。返回的矩阵可直接交给
+    /// `mir_render::ShadowData`，渲染层不感知相机与场景类型。
+    pub fn shadow_cascade_matrices(
+        &self,
+        aspect: f32,
+        light_direction: Vec3,
+        shadow_distance: f32,
+        splits: &[f32; SHADOW_CASCADE_COUNT],
+    ) -> [Mat4; SHADOW_CASCADE_COUNT] {
+        let view = self.view();
+        let inv_view = view.inverse();
+        let light_dir = light_direction.normalized();
+        let light_dir = if light_dir.length_sq() > 0.0 {
+            light_dir
+        } else {
+            Vec3::X
+        };
+        let up = if light_dir.z.abs() > 0.95 {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        let tan_half_fov = (self.fov_y * 0.5).tan();
+        let aspect = aspect.max(f32::EPSILON);
+
+        std::array::from_fn(|index| {
+            // 使用上一级的远端作为本级近端，避免跨度突然回到相机 near 导致阴影精度浪费。
+            let previous_depth = if index == 0 {
+                self.z_near.max(1.0)
+            } else {
+                let previous_fraction = splits[index - 1].clamp(0.0, 1.0);
+                self.z_near + (shadow_distance - self.z_near) * previous_fraction
+            };
+            let fraction = splits[index].clamp(0.0, 1.0);
+            let far = (self.z_near + (shadow_distance - self.z_near) * fraction)
+                .max(previous_depth + 1.0);
+            let mut min_world = Vec3::splat(f32::MAX);
+            let mut max_world = Vec3::splat(f32::MIN);
+            for &depth in &[previous_depth, far] {
+                let extent_x = depth * tan_half_fov * aspect;
+                let extent_y = depth * tan_half_fov;
+                for &sx in &[-1.0_f32, 1.0] {
+                    for &sy in &[-1.0_f32, 1.0] {
+                        let view_point = Vec3::new(sx * extent_x, sy * extent_y, depth);
+                        let world: Vec3 = inv_view.transform_point3(view_point.into()).into();
+                        min_world = min_world.min(world);
+                        max_world = max_world.max(world);
+                    }
+                }
+            }
+
+            let center = (min_world + max_world) * 0.5;
+            // `light_direction` 指向光源：光源在 +light_dir 一侧，观察方向为 -light_dir。
+            let eye = center + light_dir * shadow_distance.max(1000.0);
+            let light_view = Mat4::look_to(eye, -light_dir, up);
+            let mut min_light = Vec3::splat(f32::MAX);
+            let mut max_light = Vec3::splat(f32::MIN);
+            for &depth in &[previous_depth, far] {
+                let extent_x = depth * tan_half_fov * aspect;
+                let extent_y = depth * tan_half_fov;
+                for &sx in &[-1.0_f32, 1.0] {
+                    for &sy in &[-1.0_f32, 1.0] {
+                        let view_point = Vec3::new(sx * extent_x, sy * extent_y, depth);
+                        let world = inv_view.transform_point3(view_point.into());
+                        let light: Vec3 = light_view.transform_point3(world).into();
+                        min_light = min_light.min(light);
+                        max_light = max_light.max(light);
+                    }
+                }
+            }
+            // 深度范围给足整段阴影距离：紧贴合 frustum 的 near/far 会让地面接收体
+            // 落在级联深度区间之外；这里用保守范围换取稳定覆盖，xy 仍按级联收紧。
+            let pad = 300.0_f32;
+            Mat4::orthographic(
+                min_light.x - pad,
+                max_light.x + pad,
+                min_light.y - pad,
+                max_light.y + pad,
+                0.0,
+                shadow_distance * 2.0,
+            )
+        })
     }
 }
 
@@ -235,5 +324,28 @@ mod tests {
         assert!(camera.yaw > 0.0, "鼠标右移应右转: yaw={}", camera.yaw);
         assert!(camera.pitch < 0.0, "鼠标下移应低头: pitch={}", camera.pitch);
         assert!(camera.pitch >= -std::f32::consts::FRAC_PI_2);
+    }
+
+    #[test]
+    fn shadow_cascade_matrices_are_finite() {
+        let camera = Camera {
+            position: Vec3::new(-1200.0, -1000.0, 800.0),
+            ..Camera::default()
+        };
+        let matrices = camera.shadow_cascade_matrices(
+            16.0 / 9.0,
+            Vec3::new(0.3, -0.4, 0.86),
+            20_000.0,
+            &[0.05, 0.15, 0.40, 1.0],
+        );
+        assert_eq!(matrices.len(), 4);
+        for matrix in matrices {
+            assert!(
+                matrix
+                    .to_cols_array()
+                    .iter()
+                    .all(|value| value.is_finite() && value.abs() < 10.0)
+            );
+        }
     }
 }

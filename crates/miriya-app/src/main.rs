@@ -9,7 +9,8 @@ use miriya_engine::math::interop::{
 use miriya_engine::math::{Aabb, Frustum, Quat, Transform, Vec2, Vec3};
 use miriya_engine::render::{
     BackendPreference, CameraFrame, ImageFormat, InstanceData, LightData, LightKind, MaterialData,
-    MaterialHandle, MeshHandle, MipRange, TextureData, TextureHandle,
+    MaterialHandle, MeshHandle, MipRange, ShadowCascadeData, ShadowData, TextureData,
+    TextureHandle,
 };
 use miriya_engine::scene::{
     ActorId, Camera, CameraController, CameraInput, Level, WorldTransforms,
@@ -79,7 +80,8 @@ impl Game {
                     .spawn_actor_with_transform(
                         format!("cube-{row}-{column}"),
                         Transform {
-                            position: mvec_to_cm(Vec3::new(x, y, 0.0)),
+                            // 抬高 1 m 让立方体与地面分离，CSM 投影在默认机位可见。
+                            position: mvec_to_cm(Vec3::new(x, y, 1.0)),
                             // 单位网格以厘米解释，缩放倍率按目标尺寸一次性校准。
                             scale: Vec3::splat(m_to_cm(2.0)),
                             ..Default::default()
@@ -98,6 +100,7 @@ impl Game {
             .spawn_actor_with_transform(
                 "center-torus",
                 Transform {
+                    position: mvec_to_cm(Vec3::new(0.0, 0.0, 2.0)),
                     scale: Vec3::splat(m_to_cm(1.0)),
                     ..Default::default()
                 },
@@ -110,7 +113,7 @@ impl Game {
             .spawn_actor_with_transform(
                 "plastic-sphere",
                 Transform {
-                    position: mvec_to_cm(Vec3::new(-8.0, 0.0, 0.0)),
+                    position: mvec_to_cm(Vec3::new(-8.0, 0.0, 2.0)),
                     scale: Vec3::splat(m_to_cm(1.5)),
                     ..Default::default()
                 },
@@ -122,13 +125,28 @@ impl Game {
             .spawn_actor_with_transform(
                 "emissive-sphere",
                 Transform {
-                    position: mvec_to_cm(Vec3::new(0.0, 8.0, 0.0)),
+                    position: mvec_to_cm(Vec3::new(0.0, 8.0, 2.0)),
                     scale: Vec3::splat(m_to_cm(1.2)),
                     ..Default::default()
                 },
             )
             .expect("创建自发光球 Actor 失败");
         props.push((emissive_sphere, Prop::Sphere, props.len()));
+
+        // M5 批次 F：复用单位立方体作为 30×30 m 地面，顶面与立方体底面（z=-1 m）对齐，
+        // 作为 CSM 阴影接收体；材质下标与 ensure_materials 中的追加顺序一致。
+        let ground = level
+            .spawn_actor_with_transform(
+                "csm-ground",
+                Transform {
+                    position: mvec_to_cm(Vec3::new(0.0, 0.0, -1.05)),
+                    scale: Vec3::new(m_to_cm(30.0), m_to_cm(30.0), m_to_cm(0.1)),
+                    ..Default::default()
+                },
+            )
+            .expect("创建地面 Actor 失败");
+        level.set_parent(ground, root).expect("地面挂载失败");
+        props.push((ground, Prop::Cube, props.len()));
 
         let mut camera = Camera {
             position: mvec_to_cm(Vec3::new(-12.0, -10.0, 8.0)),
@@ -196,7 +214,7 @@ impl Game {
             return;
         }
         self.ensure_demo_texture(ctx);
-        let mut list = Vec::with_capacity(11);
+        let mut list = Vec::with_capacity(12);
         // 阵列立方体：metallic 列向 0→1、roughness 行向 0.15→1（8 个，中心留给圆环）。
         for (row, x) in [-3.0_f32, 0.0, 3.0].into_iter().enumerate() {
             for (column, y) in [-3.0_f32, 0.0, 3.0].into_iter().enumerate() {
@@ -227,6 +245,13 @@ impl Game {
             0.0,
             0.5,
             [0.1, 0.45, 0.4],
+        ));
+        // M5 批次 F：哑光中性地面，便于观察物体投影与 PCF 边缘。
+        list.push(MaterialData::new(
+            [0.42, 0.44, 0.48, 1.0],
+            0.0,
+            0.95,
+            [0.0; 3],
         ));
 
         // 下标 9 是粗糙塑料球：贴上棋盘格后纹理效果肉眼可辨；其余材质验证默认纹理回退。
@@ -395,8 +420,13 @@ impl AppState for Game {
 
         // M5 批次 B：暖方向光 + 冷点光，验证 set 2 光照 UBO 的多光源效果。
         // Vulkan 回退路径会忽略这两盏灯（详见 M5 计划 §9）。
+        // M5 批次 F：方向光压低到更斜的角度，让地面投影在默认机位清晰可辨。
+        const SUN_DIRECTION: [f32; 3] = [-0.45, 0.75, 0.45];
         ctx.renderer.set_lights(&[
-            LightData::default(),
+            LightData {
+                direction: SUN_DIRECTION,
+                ..LightData::default()
+            },
             LightData {
                 kind: LightKind::Point,
                 direction: [0.0; 3],
@@ -415,6 +445,28 @@ impl AppState for Game {
             view_proj: self.camera.view_projection(aspect),
             camera_position: self.camera.position.to_array(),
         });
+
+        // M5 批次 F：按当前相机与方向光生成 4 级 CSM。split 为阴影距离上的归一化分段，
+        // 阴影距离 200 m（ADR-0003 世界单位厘米）；临时环境变量仅用于目视 A/B。
+        const SHADOW_SPLITS: [f32; 4] = [0.05, 0.15, 0.40, 1.0];
+        const SHADOW_DISTANCE: f32 = 20_000.0;
+        let cascade_matrices = self.camera.shadow_cascade_matrices(
+            aspect,
+            Vec3::new(SUN_DIRECTION[0], SUN_DIRECTION[1], SUN_DIRECTION[2]),
+            SHADOW_DISTANCE,
+            &SHADOW_SPLITS,
+        );
+        let shadows = ShadowData {
+            enabled: true,
+            cascades: std::array::from_fn(|index| ShadowCascadeData {
+                light_view_proj: cascade_matrices[index],
+                split_far: SHADOW_SPLITS[index] * SHADOW_DISTANCE,
+            }),
+            // 正交深度范围 0..40000 cm，0.00002 ≈ 0.8 cm，避免大偏置吃掉阴影。
+            bias: 0.00002,
+            normal_bias: 1.0,
+        };
+        ctx.renderer.set_shadows(&shadows);
 
         if let Some((cube_mesh, sphere_mesh, torus_mesh)) = self.meshes {
             // 视锥剔除（R-13，ADR-0004 决策 6）：extract 侧用世界矩阵变换局部 AABB 后测试，

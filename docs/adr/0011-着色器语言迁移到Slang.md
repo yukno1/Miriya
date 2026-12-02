@@ -31,6 +31,9 @@ Slang 提供 module/import、泛型与抽象，并可直接生成 SPIR-V，适�
 9. **2026-11-30（M5 批次 E）**：新增 `shaders/ibl/{env_convert,irradiance,prefilter,brdf}.slang`
    四个一次性预计算着色器，沿用 `#include ../common/common.slang` 与全屏三角形顶点入口，
    继续单 `.spv` 双入口离线编译、CI 重生成校验与 naga 单测。
+10. **2026-12-01（M5 批次 F）**：新增 `shaders/shadow/shadow.slang` depth-only 单入口着色器，
+    `common.slang` 提供 `ShadowUbo`/级联选择/3×3 PCF，`pbr_wgpu.slang` 增加 set 4 采样。
+    CI 已按用户决定取消，着色器重现性改由本地 `slangc`/`spirv-val`/naga 与 sha256 比对验证。
 
 ## 替代方案
 

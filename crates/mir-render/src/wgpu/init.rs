@@ -12,6 +12,7 @@ use crate::frame::PUSH_CONSTANT_SIZE;
 use crate::resource_table::SlotTable;
 
 use super::WgpuCore;
+use super::shadow;
 use super::timing::TimestampCapture;
 
 impl WgpuCore {
@@ -83,6 +84,8 @@ impl WgpuCore {
             required_features,
             required_limits: Limits {
                 max_immediate_size: PUSH_CONSTANT_SIZE,
+                // M5 批次 F：PBR 新增 set 4（CSM），默认 4 个 bind group 不够。
+                max_bind_groups: 5,
                 ..Limits::default()
             },
             experimental_features: ExperimentalFeatures::default(),
@@ -138,7 +141,9 @@ impl WgpuCore {
             default_material: None,
             default_textures: None,
             ibl_resources: None,
+            shadow_resources: None,
             lights: Vec::new(),
+            shadows: crate::frame::ShadowData::default(),
             allocated: 0,
             timing,
             graph_dump: false,
@@ -151,6 +156,7 @@ impl WgpuCore {
         };
         core.track_alloc(timing_bytes);
         core.init_pipeline().map_err(RenderInitError::Wgpu)?;
+        shadow::init_shadow_resources(&mut core).map_err(RenderInitError::Wgpu)?;
         core.init_frame_resources().map_err(RenderInitError::Wgpu)?;
         Ok(core)
     }

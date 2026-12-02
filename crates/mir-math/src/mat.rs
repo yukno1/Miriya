@@ -124,6 +124,19 @@ impl Mat4 {
         glam::camera::lh::proj::vulkan::perspective(fov_y, aspect, z_near, z_far).into()
     }
 
+    /// 正交投影矩阵（Vulkan NDC：深度 0..1、Y 向下；M5 批次 F CSM 光源空间）。
+    #[inline]
+    pub fn orthographic(
+        left: f32,
+        right: f32,
+        bottom: f32,
+        top: f32,
+        z_near: f32,
+        z_far: f32,
+    ) -> Self {
+        glam::camera::lh::proj::vulkan::orthographic(left, right, bottom, top, z_near, z_far).into()
+    }
+
     /// 左手系观察矩阵：由视点、注视点与世界上方向构造（要求 `up` 已归一化）。
     #[inline]
     pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Self {
@@ -229,5 +242,22 @@ mod tests {
         assert!(above.y < 0.0, "世界上方应映射到 NDC y<0: {above:?}");
         assert!(above.x.abs() < 1e-4);
         assert!(above.z > 0.0 && above.z < 1.0);
+    }
+
+    /// Vulkan 正交投影：左右/上下/近远边界映射到 NDC [-1,1] / [0,1]。
+    #[test]
+    fn orthographic_maps_vulkan_ndc() {
+        use glam::Vec4;
+
+        let proj = Mat4::orthographic(-2.0, 2.0, -1.0, 1.0, 1.0, 100.0);
+        let project = |x: f32, y: f32, z: f32| {
+            let clip = proj.0 * Vec4::new(x, y, z, 1.0);
+            clip.truncate() / clip.w
+        };
+        let left = project(-2.0, 0.0, 1.0);
+        assert!((left.x + 1.0).abs() < 1e-5);
+        let right = project(2.0, 0.0, 100.0);
+        assert!((right.x - 1.0).abs() < 1e-5);
+        assert!((right.z - 1.0).abs() < 1e-5);
     }
 }

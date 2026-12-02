@@ -21,7 +21,7 @@ use std::collections::{BinaryHeap, HashSet};
 
 use thiserror::Error;
 
-use crate::frame::DrawInstance;
+use crate::frame::{DrawInstance, SHADOW_CASCADE_COUNT};
 use crate::mesh::MeshHandle;
 use crate::texture::ImageFormat;
 
@@ -405,6 +405,10 @@ pub(crate) fn build_frame_graph_post(draws: &[DrawInstance], bloom_levels: usize
         Some(ImageLayout::Present),
     );
     let depth = graph.import_image("depth".to_string(), ImageLayout::DepthAttachment, None);
+    // M5 批次 F：4 张级联阴影图由 wgpu 固定尺寸资源承载，图中仅声明数据流/执行序。
+    let shadow_maps: Vec<ResourceId> = (0..SHADOW_CASCADE_COUNT)
+        .map(|index| graph.transient_image(format!("shadow_map{index}"), ImageFormat::D32Sfloat))
+        .collect();
     let hdr = graph.transient_image("hdr_color".to_string(), ImageFormat::R16G16B16A16Sfloat);
     let ao = graph.transient_image("ssao_target".to_string(), ImageFormat::R8G8B8A8Unorm);
     let ao_blur = graph.transient_image("ssao_blur_target".to_string(), ImageFormat::R8G8B8A8Unorm);
@@ -430,7 +434,15 @@ pub(crate) fn build_frame_graph_post(draws: &[DrawInstance], bloom_levels: usize
         }
     }
 
-    graph.add_graphics_pass("main_geometry".to_string(), vec![hdr], Some(depth));
+    for (index, shadow) in shadow_maps.iter().copied().enumerate() {
+        graph.add_graphics_pass(format!("shadow_cascade{index}"), Vec::new(), Some(shadow));
+    }
+    graph.add_graphics_pass_with_reads(
+        "main_geometry".to_string(),
+        vec![hdr],
+        Some(depth),
+        shadow_maps.clone(),
+    );
     // SSAO 从 HDR alpha 读取视空间深度（见 pbr_wgpu.slang），不直接采样深度附件。
     graph.add_graphics_pass_with_reads("ssao".to_string(), vec![ao], None, vec![hdr]);
     graph.add_graphics_pass_with_reads("ssao_blur".to_string(), vec![ao_blur], None, vec![ao]);
@@ -1225,6 +1237,10 @@ mod tests {
         assert_eq!(
             names,
             [
+                "shadow_cascade0",
+                "shadow_cascade1",
+                "shadow_cascade2",
+                "shadow_cascade3",
                 "main_geometry",
                 "ssao",
                 "ssao_blur",
@@ -1236,24 +1252,34 @@ mod tests {
                 "tonemap",
             ]
         );
-        let ssao_barriers = &compiled.pre_pass_barriers[1];
+        let main_barriers = &compiled.pre_pass_barriers[4];
+        for shadow in 2..=5 {
+            assert!(
+                main_barriers
+                    .iter()
+                    .any(|barrier| barrier.resource.0 == shadow
+                        && barrier.dst_layout == ImageLayout::ShaderReadOnly),
+                "main_geometry 前应有阴影图 {shadow} 的采样读 barrier"
+            );
+        }
+        let ssao_barriers = &compiled.pre_pass_barriers[5];
         assert!(
-            ssao_barriers.iter().any(|barrier| barrier.resource.0 == 2
+            ssao_barriers.iter().any(|barrier| barrier.resource.0 == 6
                 && barrier.dst_layout == ImageLayout::ShaderReadOnly),
             "SSAO 前应有 HDR 采样读 barrier"
         );
-        let tonemap_barriers = &compiled.pre_pass_barriers[8];
+        let tonemap_barriers = &compiled.pre_pass_barriers[12];
         assert!(
             tonemap_barriers
                 .iter()
-                .any(|barrier| barrier.resource.0 == 8
+                .any(|barrier| barrier.resource.0 == 12
                     && barrier.dst_layout == ImageLayout::ShaderReadOnly),
             "tonemap 前应有 Bloom 合成采样读 barrier"
         );
         assert!(
             tonemap_barriers
                 .iter()
-                .any(|barrier| barrier.resource.0 == 4
+                .any(|barrier| barrier.resource.0 == 8
                     && barrier.dst_layout == ImageLayout::ShaderReadOnly),
             "tonemap 前应有 AO 采样读 barrier"
         );
@@ -1266,6 +1292,11 @@ mod tests {
         let compiled = graph.compile().expect("SSAO/Bloom 图应可编译");
         let dot = graph.dump_dot(&compiled);
         for name in [
+            "shadow_cascade0",
+            "shadow_cascade1",
+            "shadow_cascade2",
+            "shadow_cascade3",
+            "shadow_map0",
             "ssao",
             "ssao_blur",
             "bloom_down0",

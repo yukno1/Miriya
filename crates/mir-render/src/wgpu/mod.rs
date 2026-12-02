@@ -9,6 +9,7 @@ mod init;
 mod pipeline;
 mod render;
 mod resources;
+mod shadow;
 mod surface;
 mod timing;
 
@@ -17,7 +18,7 @@ use wgpu::{
     TextureView,
 };
 
-use crate::frame::LightData;
+use crate::frame::{LightData, ShadowData};
 use crate::resource_table::SlotTable;
 
 use frame::CameraFrameResources;
@@ -26,6 +27,7 @@ use pipeline::PipelineResources;
 
 pub(crate) use ibl::set_environment as set_environment_ibl;
 use resources::{DefaultTextures, GpuMaterial, GpuMesh, GpuTexture};
+use shadow::ShadowResources;
 use timing::TimestampCapture;
 
 /// M5 批次 D 的后处理渲染目标，随窗口尺寸重建。
@@ -82,8 +84,12 @@ pub(crate) struct WgpuCore {
     pub(crate) default_textures: Option<DefaultTextures>,
     /// M5 批次 E：常驻 IBL 资源与 PBR set 3 bind group。
     pub(crate) ibl_resources: Option<IblResources>,
+    /// M5 批次 F：常驻 CSM 资源与 PBR set 4 bind group。
+    pub(crate) shadow_resources: Option<ShadowResources>,
     /// 本帧光照（M5 批次 B），由 `ActiveBackend::set_lights` 每帧同步。
     pub(crate) lights: Vec<LightData>,
+    /// 本帧级联阴影（M5 批次 F），由 `ActiveBackend::set_shadows` 每帧同步。
+    pub(crate) shadows: ShadowData,
     /// 渲染器主动请求的字节数（buffer/texture/UBO/诊断缓冲）；不等于驱动实际分配量。
     pub(crate) allocated: u64,
     /// 设备支持时间戳且 period 有效时才存在。
@@ -130,6 +136,11 @@ impl WgpuCore {
     pub(crate) fn set_lights(&mut self, lights: &[LightData]) {
         self.lights.clear();
         self.lights.extend_from_slice(lights);
+    }
+
+    /// 缓存本帧级联阴影；具体 UBO 写入在 `render_frame` 中完成。
+    pub(crate) fn set_shadows(&mut self, shadows: &ShadowData) {
+        self.shadows = *shadows;
     }
 
     /// 上一帧各 GPU pass 的耗时（毫秒）；不支持/未采集到时间戳时为空。
