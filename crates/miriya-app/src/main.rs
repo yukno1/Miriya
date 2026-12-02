@@ -1,6 +1,8 @@
 //! Miriya 示例应用：展示如何基于 engine crate 搭建游戏。
 
-use miriya_engine::asset::{AudioAsset, Handle, HdrAsset};
+use miriya_engine::asset::{
+    AssetState, AudioAsset, Handle, HdrAsset, ImageAsset, MaterialAsset, MeshAsset,
+};
 use miriya_engine::core::{AppState, EngineConfig, EngineContext};
 use miriya_engine::input::{KeyCode, MouseButton};
 use miriya_engine::math::interop::{
@@ -37,6 +39,17 @@ struct Game {
     /// M5 批次 E：cook 后的 equirect HDR 环境贴图；缺失时保留半球环境项。
     hdr_handle: Option<Handle<HdrAsset>>,
     environment_applied: bool,
+    /// M5 批次 G：一个 GLB cook 出的 mesh/material/albedo 三份资产。
+    glb_mesh_asset: Option<Handle<MeshAsset>>,
+    glb_material_asset: Option<Handle<MaterialAsset>>,
+    glb_albedo_asset: Option<Handle<ImageAsset>>,
+    /// GLB 资产就绪后提升的 GPU 资源与场景 Actor。
+    glb_mesh: Option<MeshHandle>,
+    glb_material: Option<MaterialHandle>,
+    glb_actor: Option<ActorId>,
+    glb_aabb: Option<Aabb>,
+    glb_ready: bool,
+    glb_failed: bool,
     /// 网格句柄（渲染初始化后才能创建，故惰性创建）。
     meshes: Option<(MeshHandle, MeshHandle, MeshHandle)>,
     mesh_failed: bool,
@@ -162,6 +175,15 @@ impl Game {
             asset_ready_reported: false,
             hdr_handle: None,
             environment_applied: false,
+            glb_mesh_asset: None,
+            glb_material_asset: None,
+            glb_albedo_asset: None,
+            glb_mesh: None,
+            glb_material: None,
+            glb_actor: None,
+            glb_aabb: None,
+            glb_ready: false,
+            glb_failed: false,
             meshes: None,
             mesh_failed: false,
             materials: Vec::new(),
@@ -206,6 +228,127 @@ impl Game {
                 self.demo_texture_failed = true;
             }
         }
+    }
+
+    /// GLB 三份资产就绪后一次性提升为 GPU 资源并切换演示场景。
+    fn try_promote_glb_scene(&mut self, ctx: &mut EngineContext) {
+        if self.glb_ready || self.glb_failed {
+            return;
+        }
+        let (Some(mesh_asset), Some(material_asset), Some(albedo_asset)) = (
+            self.glb_mesh_asset,
+            self.glb_material_asset,
+            self.glb_albedo_asset,
+        ) else {
+            return;
+        };
+        let load_failure = [mesh_asset.id(), material_asset.id(), albedo_asset.id()]
+            .into_iter()
+            .find_map(|id| match ctx.assets.state(id) {
+                Some(AssetState::Failed(error)) => Some(error.clone()),
+                _ => None,
+            });
+        if let Some(error) = load_failure {
+            self.fail_glb_scene(&format!("GLB 资产加载失败：{error}"));
+            return;
+        }
+        let Some((mesh_data, material_data, albedo_data)) = (|| {
+            Some((
+                ctx.assets.get(mesh_asset)?.clone(),
+                *ctx.assets.get(material_asset)?,
+                ctx.assets.get(albedo_asset)?.clone(),
+            ))
+        })() else {
+            return;
+        };
+
+        let texture_data = match TextureData::from_rgba8(
+            albedo_data.width,
+            albedo_data.height,
+            albedo_data.rgba.clone(),
+        ) {
+            Ok(data) => data,
+            Err(error) => {
+                self.fail_glb_scene(&format!("GLB 纹理数据非法：{error}"));
+                return;
+            }
+        };
+        let texture = match ctx.renderer.create_texture(&texture_data) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.fail_glb_scene(&format!("GLB 纹理上传失败：{error}"));
+                return;
+            }
+        };
+        let mesh = match ctx.renderer.create_mesh(&mesh_data) {
+            Ok(handle) => handle,
+            Err(error) => {
+                ctx.renderer.destroy_texture(texture);
+                self.fail_glb_scene(&format!("GLB 网格上传失败：{error}"));
+                return;
+            }
+        };
+        let material = match ctx
+            .renderer
+            .create_material(&material_data.with_albedo(texture))
+        {
+            Ok(handle) => handle,
+            Err(error) => {
+                ctx.renderer.destroy_mesh(mesh);
+                ctx.renderer.destroy_texture(texture);
+                self.fail_glb_scene(&format!("GLB 材质创建失败：{error}"));
+                return;
+            }
+        };
+
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for vertex in &mesh_data.vertices {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(vertex.position[axis]);
+                max[axis] = max[axis].max(vertex.position[axis]);
+            }
+        }
+        let center = Vec3::new(
+            (min[0] + max[0]) * 0.5,
+            (min[1] + max[1]) * 0.5,
+            (min[2] + max[2]) * 0.5,
+        );
+        let half_extent = Vec3::new(
+            (max[0] - min[0]) * 0.5,
+            (max[1] - min[1]) * 0.5,
+            (max[2] - min[2]) * 0.5,
+        );
+
+        let actor = match self.level.spawn_actor_with_transform(
+            "glb-scene",
+            Transform {
+                position: Vec3::ZERO,
+                scale: Vec3::ONE,
+                ..Default::default()
+            },
+        ) {
+            Ok(actor) => actor,
+            Err(error) => {
+                ctx.renderer.destroy_material(material);
+                ctx.renderer.destroy_mesh(mesh);
+                ctx.renderer.destroy_texture(texture);
+                self.fail_glb_scene(&format!("GLB 场景 Actor 创建失败：{error}"));
+                return;
+            }
+        };
+
+        self.glb_mesh = Some(mesh);
+        self.glb_material = Some(material);
+        self.glb_actor = Some(actor);
+        self.glb_aabb = Some(Aabb::from_center_half_extent(center, half_extent));
+        self.glb_ready = true;
+        println!("GLB 场景已就绪：demo/demo_scene.miasset");
+    }
+
+    fn fail_glb_scene(&mut self, message: &str) {
+        self.glb_failed = true;
+        eprintln!("{message}；沿用程序化场景");
     }
 
     /// 惰性创建全部材质（顺序与 `props` 的材质下标对应）。
@@ -299,6 +442,33 @@ impl AppState for Game {
             }
             Err(error) => eprintln!("HDR 环境资产请求失败（使用半球环境项）：{error}"),
         }
+        // M5 批次 G：GLB cook 产物缺失时保留程序化场景，不阻塞启动。
+        for path in [
+            "demo/demo_scene.miasset",
+            "demo/demo_scene.material.miasset",
+            "demo/demo_scene.albedo.miasset",
+        ] {
+            let result = match path {
+                "demo/demo_scene.miasset" => ctx
+                    .assets
+                    .load::<MeshAsset>(path)
+                    .map(|handle| self.glb_mesh_asset = Some(handle)),
+                "demo/demo_scene.material.miasset" => ctx
+                    .assets
+                    .load::<MaterialAsset>(path)
+                    .map(|handle| self.glb_material_asset = Some(handle)),
+                _ => ctx
+                    .assets
+                    .load::<ImageAsset>(path)
+                    .map(|handle| self.glb_albedo_asset = Some(handle)),
+            };
+            if let Err(error) = result {
+                self.glb_failed = true;
+                eprintln!("GLB 场景资产请求失败（沿用程序化场景）：{path}：{error}");
+            } else {
+                println!("资产请求已提交：{path}");
+            }
+        }
         // RenderGraph 依赖图 dump 初始化后仍可开关（每帧覆盖写 render_graph.dot）。
         if self.graph_dump {
             ctx.renderer.set_graph_dump(true);
@@ -341,6 +511,7 @@ impl AppState for Game {
                 self.environment_applied = true;
             }
         }
+        self.try_promote_glb_scene(ctx);
         // 右键按住捕获光标并控制视角；失焦时平台层会清空鼠标状态，自动释放。
         if ctx.input.just_mouse_pressed(MouseButton::Right) {
             self.looking = true;
@@ -372,14 +543,16 @@ impl AppState for Game {
             },
         );
 
-        // 中心圆环自转；模型矩阵在 on_render 的 extract 阶段读取。
-        let elapsed = ctx.time.elapsed_secs();
-        self.level
-            .update_transform(self.center, |transform| {
-                transform.rotation =
-                    Quat::from_rotation_z(elapsed * 0.6) * Quat::from_rotation_y(elapsed * 0.4);
-            })
-            .expect("更新圆环 Actor 变换失败");
+        // 中心圆环自转；GLB 场景就绪后不再驱动程序化道具。
+        if !self.glb_ready {
+            let elapsed = ctx.time.elapsed_secs();
+            self.level
+                .update_transform(self.center, |transform| {
+                    transform.rotation =
+                        Quat::from_rotation_z(elapsed * 0.6) * Quat::from_rotation_y(elapsed * 0.4);
+                })
+                .expect("更新圆环 Actor 变换失败");
+        }
 
         // Esc 或点击关闭按钮均通过 request_exit 退出
         if ctx.input.just_pressed(KeyCode::Escape) {
@@ -388,25 +561,27 @@ impl AppState for Game {
     }
 
     fn on_render(&mut self, ctx: &mut EngineContext) {
-        if self.meshes.is_none() && !self.mesh_failed {
-            let cube = ctx.renderer.create_mesh(&miriya_engine::render::cube());
-            let sphere = ctx
-                .renderer
-                .create_mesh(&miriya_engine::render::sphere(1.0, 32, 16));
-            let torus = ctx
-                .renderer
-                .create_mesh(&miriya_engine::render::torus(1.6, 0.55, 48, 24));
-            match (cube, sphere, torus) {
-                (Ok(cube), Ok(sphere), Ok(torus)) => {
-                    self.meshes = Some((cube, sphere, torus));
-                }
-                (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
-                    eprintln!("网格上传失败：{error}");
-                    self.mesh_failed = true;
+        if !self.glb_ready {
+            if self.meshes.is_none() && !self.mesh_failed {
+                let cube = ctx.renderer.create_mesh(&miriya_engine::render::cube());
+                let sphere = ctx
+                    .renderer
+                    .create_mesh(&miriya_engine::render::sphere(1.0, 32, 16));
+                let torus = ctx
+                    .renderer
+                    .create_mesh(&miriya_engine::render::torus(1.6, 0.55, 48, 24));
+                match (cube, sphere, torus) {
+                    (Ok(cube), Ok(sphere), Ok(torus)) => {
+                        self.meshes = Some((cube, sphere, torus));
+                    }
+                    (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                        eprintln!("网格上传失败：{error}");
+                        self.mesh_failed = true;
+                    }
                 }
             }
+            self.ensure_materials(ctx);
         }
-        self.ensure_materials(ctx);
 
         // extract 边界：先烘焙层级世界矩阵，渲染层只接收纯数据。
         let world_transforms = match self.level.world_transforms() {
@@ -468,10 +643,32 @@ impl AppState for Game {
         };
         ctx.renderer.set_shadows(&shadows);
 
-        if let Some((cube_mesh, sphere_mesh, torus_mesh)) = self.meshes {
-            // 视锥剔除（R-13，ADR-0004 决策 6）：extract 侧用世界矩阵变换局部 AABB 后测试，
-            // 渲染层不感知层级与剔除；自转圆环因此得到正确的世界空间包围盒。
-            let frustum = Frustum::from_view_proj(self.camera.view_projection(aspect));
+        // 视锥剔除（R-13，ADR-0004 决策 6）：extract 侧用世界矩阵变换局部 AABB 后测试，
+        // 渲染层不感知层级与剔除；GLB 场景同样按导入顶点生成局部包围盒。
+        let frustum = Frustum::from_view_proj(self.camera.view_projection(aspect));
+        if self.glb_ready {
+            self.last_submitted = 0;
+            if let (Some(actor), Some(mesh), Some(material), Some(local_aabb)) = (
+                self.glb_actor,
+                self.glb_mesh,
+                self.glb_material,
+                self.glb_aabb,
+            ) && let Some(world_matrix) = world_transforms.get(actor)
+            {
+                let aabb = local_aabb.transformed(world_matrix);
+                if frustum.intersects_aabb(&aabb) {
+                    ctx.renderer.submit_with_material(
+                        mesh,
+                        material,
+                        InstanceData {
+                            model: world_matrix,
+                            tint: [1.0, 1.0, 1.0, 1.0],
+                        },
+                    );
+                    self.last_submitted = 1;
+                }
+            }
+        } else if let Some((cube_mesh, sphere_mesh, torus_mesh)) = self.meshes {
             let mut submitted = 0_usize;
             for (actor, prop, material_index) in self.props.iter().copied() {
                 let Some(world_matrix) = world_transforms.get(actor) else {
@@ -505,6 +702,8 @@ impl AppState for Game {
                 submitted += 1;
             }
             self.last_submitted = submitted;
+        } else {
+            self.last_submitted = 0;
         }
 
         ctx.renderer.end_frame();

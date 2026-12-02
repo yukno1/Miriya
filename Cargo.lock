@@ -1704,6 +1704,7 @@ name = "mir-build"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "mir-asset",
 ]
 

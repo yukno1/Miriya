@@ -18,8 +18,6 @@ digraph RenderGraph {
     r14 [label="bloom_mip5\ntransient image (R16G16B16A16_SFLOAT)", shape=ellipse];
     r15 [label="bloom_composite\ntransient image (R16G16B16A16_SFLOAT)", shape=ellipse];
     r16 [label="mesh[0g0]\nimported buffer", shape=ellipse];
-    r17 [label="mesh[2g0]\nimported buffer", shape=ellipse];
-    r18 [label="mesh[1g0]\nimported buffer", shape=ellipse];
 
     p0 [label="shadow_cascade0\ngraphics", shape=box];
     p1 [label="shadow_cascade1\ngraphics", shape=box];

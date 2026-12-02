@@ -1,7 +1,7 @@
 # M5 任务清单（材质与光照：纹理 → 材质绑定/多光源 → RenderGraph 多 pass → Bloom/SSAO → IBL → CSM → v0.3 PBR Scene）
 
 - 日期：2026-11-27（批次 0：计划与复核同日完成）
-- 状态：**批次 A–F 完成；批次 B–F 的 wgpu 路径完成（R-04–R-15，Gate 2–4 的 wgpu 侧通过；Gate 5–7 待批次 G）；Vulkan 特性对齐暂停**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D 及遗留目视补跑、批次 E IBL 预计算；2026-12-01 批次 F CSM）
+- 状态：**批次 A–G 全部完成（R-01–R-17），v0.3 PBR Scene 垂直切片达成；Gate 2–5/7 通过，Gate 6 因本机 release 构建权限问题未取得数据（以 debug 1080p 替代记录）；wgpu 路径承载全部新特性，Vulkan 特性对齐暂停，CI 已按用户决策取消**（2026-11-27 计划；2026-11-28 双后端前提；2026-11-29 批次 B、C；2026-11-30 批次 D/E；2026-12-01 批次 F；2026-12-02 批次 G）
 - 上游依据：`README.md` §8.2（M5）/ §8.3（v0.3 PBR Scene）/ §9.6 / §14.2；
   `docs/plans/m2-remaining.md`（RenderGraph/子分配器/材质雏形交接）、`docs/plans/m4-asset-pipeline.md` §5（M5 交接清单）；
   ADR-0004（RenderGraph）、ADR-0011（Slang）、ADR-0012（帧数据/提交边界）、ADR-0013（资产管线）、
@@ -148,8 +148,8 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | **R-14** | shadow map 4 级联（D32Sfloat transient）+ depth-only shadow pass + 光照 UBO shadow 矩阵扩展 | R-13 | 2.0 | **wgpu 完成**：4 × 1024² 常驻深度图、4 条 depth-only pass、set 4 ShadowUbo + 深度图 + comparison sampler；Vulkan 未启用 |
 | **R-15** | 主 pass 级联选择 + 3×3 PCF + split 调参 | R-14 | 1.5 | **wgpu 完成**：世界距离选级联、3×3 PCF、split 混合；阴影开/关 PSNR 33.6 dB，中心物体投影可辨 |
 | **批次 F 小计** | | | **3.5** | Gate 4（CSM wgpu 侧通过；Vulkan 侧待恢复开发后补验） |
-| **R-16** | v0.3 演示场景：GLB 资产（网格+材质+纹理）异步加载接入 + 程序化回退保留 | R-15 | 1.5 | 资产就绪切换场景；headless/校验层不退化 |
-| **R-17** | Gate 1–7 全跑 + 性能记录（1080p 600 帧 FPS、每 pass 耗时）+ README/ADR-0004/0011/0012 同步 | R-16 | 1.0 | §6 验收记录表填满；Gate 全过 |
+| **R-16** | v0.3 演示场景：GLB 资产（网格+材质+纹理）异步加载接入 + 程序化回退保留 | R-15 | 1.5 | **wgpu 完成**：GLB cook 拆为 mesh/material/albedo 三份 `.miasset`，三资产就绪后切换场景；headless/校验层不退化 |
+| **R-17** | Gate 1–7 全跑 + 性能记录（1080p 600 帧 FPS、每 pass 耗时）+ README/ADR-0004/0011/0012 同步 | R-16 | 1.0 | **完成**：§6 验收记录表填满；Gate 6 因本机权限阻断以 debug 1080p 替代并标注，CI 保持取消 |
 | **批次 G 小计** | | | **2.5** | Gate 6/7 |
 | **总计** | | | **23.0** | |
 
@@ -222,7 +222,13 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
 | 批次 F 窗口/headless/校验层 | `--backend wgpu --frames 120 --stats --validation --graph-dump`；`--headless --frames 1000 --no-validation` | ✅ wgpu 120 帧 54.3–58.0 FPS，19 条 pass 耗时正常；校验层 0 error；headless 1000 帧无回归 | 2026-12-01 |
 | 批次 F Gate 4 CSM 目视 | 阴影开/关同一机位截图对比 | ✅ PSNR 33.6 dB；中心圆环与立方体表面可见阴影可见性变化，3×3 PCF 边缘连续；地面投影受当前机位/光照角度影响较弱，未观察到 acne 或级联 banding | 2026-12-01 |
 | IBL/CSM/SSAO/Bloom 效果对比 | 批次内画面对比 + `--stats` pass 耗时 | ✅ SSAO/Bloom/ACES/IBL/CSM 均已目视确认 | 2026-12-01 |
-| v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | ⏳ 仍为程序化回退场景；HDR 环境与 CSM 已接入，GLB 场景待批次 G | |
+| 批次 G 格式/静态/单测 | `cargo fmt --all -- --check`；`cargo clippy --workspace --all-targets -- -D warnings`；`cargo test --workspace` | ✅ 全绿；新增 GLB 纹理提取、三输出 cook 与资产类型断言单测；仅既有 Cargo 清单 unused dependency 警告 | 2026-12-02 |
+| 批次 G 资产 | `cargo run -p miriya-cli -- cook assets/fixtures --output assets/demo` | ✅ `demo_scene.glb` → `demo_scene.miasset`（mesh）、`demo_scene.material.miasset`（PBR 参数）、`demo_scene.albedo.miasset`（8×8 PNG）；重跑 sha256 一致 | 2026-12-02 |
+| 批次 G 着色器 | `slangc`（`-I shaders`）→ `spirv-val`；本地重现性检查（CI 保持取消） | ✅ 本批次无 `.slang` 改动；全部 15 个 `.spv` 重生成后 `git diff --exit-code` 干净 | 2026-12-02 |
+| Gate 5 glTF 场景 | `--backend wgpu --frames 120 --stats --validation --graph-dump`；`--headless --frames 1000 --no-validation`；临时移走资产回退 | ✅ wgpu 120 帧 55.7–56.7 FPS、校验层 0 error、19 条 pass 耗时正常；headless GLB 就绪并提交 1 实例；资产缺失时明确报错并回退程序化场景（12 实例） | 2026-12-02 |
+| Vulkan 回退 | `--backend vulkan --frames 120` | ⚠️ 58.0 FPS 无渲染帧错误；仍有 HEAD 基线存在的 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396`，与本批无关 | 2026-12-02 |
+| Gate 6 release 1080p | `CARGO_TARGET_DIR=target/release-gate cargo run --release -- --validation --frames 600 --width 1920 --height 1080 --stats` | ⚠️ 独立 target 目录仍被 `proc-macro2`/`thiserror` probe 清理的 `os error 5` 阻断，未取得 release 数据；改跑 debug 1080p 600 帧 56.1 FPS、`main_geometry` 0.103 ms、19 条 pass 均上报，不可与 M4 release 基线 58.3 FPS 直接比较 | 2026-12-02 |
+| v0.3 演示 | GLB 场景加载 + 60 FPS 目标判定 | ✅ GLB 网格 + PBR 参数 + 内嵌纹理经异步加载接入，IBL/CSM/SSAO/Bloom/ACES 全部保持；debug 1080p 达 56.1 FPS，release 判定因环境阻断未闭环 | 2026-12-02 |
 
 ## 9. 执行记录
 
@@ -373,4 +379,12 @@ Bloom/色调映射、Slang module 化——并接入 glTF 资产驱动的演示�
   Vulkan 回退仍有 HEAD 基线存在的纹理上传校验错误；release 1080p 仍被 `proc-macro2` probe 目录权限问题阻断。
 - **Gate 4 状态**：SSAO/Bloom/ACES/IBL/CSM wgpu 侧目视均通过；v0.3 GLB 场景待批次 G。
 
-- **仍未执行**：v0.3 GLB 场景目视（批次 G）、release 1080p 性能、Gate 5–7 全量验收。
+- **仍未执行（批次 F 时）**：v0.3 GLB 场景目视（批次 G）、release 1080p 性能、Gate 5–7 全量验收。
+
+### 2026-12-02：批次 G——v0.3 GLB 场景与验收（R-16/R-17）
+
+- **R-16 资产链路**：新增 `assets/fixtures/demo_scene.glb`（8×8 内嵌 PNG 纹理 + PBR 参数 + 24 顶点网格，由 `mir-build` ignored 测试生成）。`cook_file_outputs` 按演示约定拆成 `demo_scene.miasset`（mesh）、`demo_scene.material.miasset`（material）、`demo_scene.albedo.miasset`（image）；复用 M4 的 `Asset::TYPE_TAG` 分派，不改容器格式与 `AssetServer`。`mir-asset::importer::gltf` 新增 base-color 纹理提取/PNG 重编码，仅支持 GLB `Source::View`。
+- **R-16 应用接入**：`miriya-app` 异步请求三份资产，全部 ready 后一次性创建纹理/材质/网格并从导入顶点计算 AABB，spawn `glb-scene` Actor；`glb_ready` 时替代程序化道具提交，仍走同一套相机、光照、CSM、后处理与 `--stats`/`--graph-dump`。资产缺失或 GPU 创建失败时输出诊断并保留程序化场景；无新增 CLI 开关。
+- **验证**：fmt/clippy/`cargo test --workspace` 全绿；cook 重跑 sha256 一致；wgpu 120 帧校验层 0 error、19 条 pass 耗时正常、55.7–56.7 FPS；headless 1000 帧 GLB 就绪并提交 1 实例；临时移走三份资产后回退程序化场景（12 实例）并输出资产 IO 错误；Vulkan 58.0 FPS 无新回归；全部 `.spv` 重生成后 diff 干净。
+- **Gate 6/7 偏差**：独立 `CARGO_TARGET_DIR` 重试 release 仍被 `proc-macro2`/`thiserror` probe 目录 `os error 5` 阻断，改以 debug 1080p 600 帧 56.1 FPS 记录，不与 release 基线直接比较；CI 保持取消（批次 E 用户决策），以本地 `slangc` 复现性检查替代。Gate 5/7 达成，Gate 6 未闭环但已如实标注。
+- **M5 收口**：批次 A–G 全部完成，v0.3「PBR Scene」垂直切片达成；下一里程碑 M6（物理接口胶水）。

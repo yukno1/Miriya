@@ -1,7 +1,10 @@
 //! glTF（GLB）导入：网格坐标/单位转换集中在 `mir-math::interop`。
 
+use std::io::Cursor;
 use std::path::Path;
 
+use image::GenericImageView;
+use mir_image::ImageData;
 use mir_math::interop::{gltf_direction_to_runtime, gltf_position_to_runtime};
 use mir_render::{MaterialData, MeshData, Vertex};
 
@@ -11,6 +14,45 @@ use crate::importer::{ImportReport, Importer};
 
 fn get_blob(bytes: &[u8]) -> Result<gltf::Gltf> {
     gltf::Gltf::from_slice(bytes).map_err(|error| AssetError::Decode(format!("glTF: {error}")))
+}
+
+/// 提取第一个 PBR 材质的 base-color 纹理，供 cook 输出独立的 `.miasset`。
+///
+/// 只处理 GLB 内嵌图像（`Source::View`）；外部 URI 返回 `None`，由调用方记录 warning。
+pub fn extract_first_base_color_image(bytes: &[u8]) -> Result<Option<ImageData>> {
+    let gltf = get_blob(bytes)?;
+    let Some(texture) = gltf
+        .meshes()
+        .flat_map(|mesh| mesh.primitives())
+        .filter_map(|primitive| {
+            let material = primitive.material();
+            material.index().map(|_| material)
+        })
+        .filter_map(|material| material.pbr_metallic_roughness().base_color_texture())
+        .next()
+    else {
+        return Ok(None);
+    };
+    let gltf::image::Source::View { view, .. } = texture.texture().source().source() else {
+        return Ok(None);
+    };
+    let Some(blob) = gltf.blob.as_deref() else {
+        return Ok(None);
+    };
+    let start = view.offset();
+    let end = start
+        .checked_add(view.length())
+        .ok_or_else(|| AssetError::Corrupt("glTF 纹理视图长度溢出".to_string()))?;
+    let encoded = blob
+        .get(start..end)
+        .ok_or_else(|| AssetError::Corrupt("glTF 纹理视图越界".to_string()))?;
+    let decoded = image::load_from_memory(encoded)
+        .map_err(|error| AssetError::Decode(format!("glTF 纹理解码失败：{error}")))?;
+    let (width, height) = decoded.dimensions();
+    let rgba = decoded.to_rgba8().into_raw();
+    let image = ImageData::new(width, height, rgba)
+        .map_err(|error| AssetError::Decode(format!("glTF 纹理非法：{error}")))?;
+    Ok(Some(image))
 }
 
 fn first_material(gltf: &gltf::Gltf) -> Option<MaterialData> {
@@ -30,6 +72,20 @@ fn first_material(gltf: &gltf::Gltf) -> Option<MaterialData> {
                 material.emissive_factor(),
             )
         })
+}
+
+/// 提取第一个 PBR 材质的 base-color 纹理并重新编码为 PNG 字节。
+pub fn extract_first_base_color_png(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let Some(image) = extract_first_base_color_image(bytes)? else {
+        return Ok(None);
+    };
+    let rgba = image::RgbaImage::from_raw(image.width, image.height, image.rgba)
+        .ok_or_else(|| AssetError::Corrupt("glTF 纹理缓冲区长度不匹配".to_string()))?;
+    let mut encoded = Vec::new();
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut Cursor::new(&mut encoded), image::ImageFormat::Png)
+        .map_err(|error| AssetError::Decode(format!("glTF 纹理编码失败：{error}")))?;
+    Ok(Some(encoded))
 }
 
 /// 导入 GLB 网格（所有 primitive 合并为一个 MeshData）。
@@ -114,7 +170,7 @@ impl Importer for GltfMaterialImporter {
         let material = first_material(&gltf)
             .ok_or_else(|| AssetError::Decode("glTF 未包含 PBR 材质".to_string()))?;
         report.warnings.push(
-            "只导入 PBR 参数；纹理句柄为运行时 GPU 资源，由渲染层/演示场景解析（批次 G）"
+            "只导入 PBR 参数；base-color 纹理由 cook 输出 <stem>.albedo.miasset，运行时由演示场景绑定"
                 .to_string(),
         );
         Ok(NativeAsset::Material(material))
