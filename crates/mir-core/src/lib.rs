@@ -58,6 +58,8 @@ pub struct EngineContext {
     pub renderer: mir_render::RenderContext,
     pub assets: mir_asset::AssetServer,
     pub stats: FrameStats,
+    /// 物理固定步胶水；默认使用 `NullPhysicsBackend` 且未创建世界（M6 批次 A）。
+    pub physics: mir_physics::PhysicsRuntime,
     /// 待应用到窗口的光标捕获请求；由主循环消费（headless 下不会被消费）。
     cursor_capture_request: Option<bool>,
 }
@@ -115,6 +117,9 @@ fn make_context(config: &EngineConfig) -> EngineContext {
             .with_backend(config.backend),
         assets: mir_asset::AssetServer::new(),
         stats: FrameStats::default(),
+        physics: mir_physics::PhysicsRuntime::with_null_backend(mir_physics::FixedStep::from_hz(
+            60.0,
+        )),
         cursor_capture_request: None,
     }
 }
@@ -130,6 +135,9 @@ fn tick(
     ctx.assets.poll();
     ctx.time.update();
     let dt = ctx.time.delta_secs();
+    if let Err(error) = ctx.physics.advance(dt) {
+        mir_log::error!("物理固定步推进失败：{error}");
+    }
     app.on_update(ctx, dt);
     app.on_render(ctx);
     ctx.stats.update(dt);
@@ -299,6 +307,11 @@ mod tests {
     #[test]
     fn window_events_update_input_and_exit() {
         let mut ctx = make_context(&EngineConfig::default());
+        assert!(!ctx.physics.world_created());
+        assert_eq!(
+            ctx.physics.fixed_step(),
+            mir_physics::FixedStep::from_hz(60.0)
+        );
         ctx.on_window_event(WindowEvent::Keyboard {
             key: mir_input::KeyCode::W,
             state: ButtonState::Pressed,

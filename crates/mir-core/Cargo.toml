@@ -9,5 +9,6 @@ mir-asset = { path = "../mir-asset" }
 mir-input = { path = "../mir-input" }
 mir-log = { path = "../mir-log" }
 mir-math = { path = "../mir-math" }
+mir-physics = { path = "../mir-physics" }
 mir-render = { path = "../mir-render" }
 mir-window = { path = "../mir-window" }

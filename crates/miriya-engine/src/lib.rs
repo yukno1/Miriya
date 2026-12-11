@@ -23,6 +23,7 @@ pub use mir_ecs as ecs;
 pub use mir_input as input;
 pub use mir_log as log;
 pub use mir_math as math;
+pub use mir_physics as physics;
 pub use mir_render as render;
 pub use mir_scene as scene;
 pub use mir_window as window;

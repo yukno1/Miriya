@@ -20,7 +20,9 @@
 pub mod backend;
 pub mod contract;
 pub mod handle;
+pub mod interop;
 pub mod null;
+pub mod runtime;
 
 pub use backend::{
     BodyKind, BodyTransform, ColliderDesc, ColliderShape, ContactPair, ContactState, DebugColor,
@@ -30,3 +32,4 @@ pub use backend::{
 pub use contract::assert_backend_contract;
 pub use handle::{BodyId, ColliderId, Generation};
 pub use null::NullPhysicsBackend;
+pub use runtime::PhysicsRuntime;

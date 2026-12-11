@@ -15,3 +15,4 @@ mir-render = { path = "../mir-render" }
 mir-window = { path = "../mir-window" }
 mir-scene = { path = "../mir-scene" }
 mir-log = { path = "../mir-log" }
+mir-physics = { path = "../mir-physics" }

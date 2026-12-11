@@ -8,7 +8,7 @@
 | 项目信息 | 说明 |
 |---|---|
 | 上游基线 | Unreal Engine **5.8.4**（同机目录 `../UnrealEngine`，仅作行为参考） |
-| 当前阶段 | **M5 · 材质与光照已完成**（批次 A–G 全部落地，v0.3 PBR Scene 达成；下一步 M6 物理接口胶水；Vulkan 特性对齐暂停） |
+| 当前阶段 | **M6 · 物理接口进行中**（批次 A 引擎侧胶水已落地；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
 | 目标平台 | **Windows x64**；Linux 接口保留，暂不发布 |
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
@@ -489,7 +489,7 @@ Miriya/
 | `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照、自由相机 | ✅ 可用 | M4 接入资产引用；M6 物理组件；M7 游戏框架 |
 | `mir-serialize` | 版本化快照头（magic/version/schema hash）+ postcard 编解码与可诊断错误 | ✅ 可用 | M13 打包清单复用版本化头 |
 | `mir-log` | 全局 logger、五级宏、控制台输出、含单元测试，纯 std | ✅ 可用 | `tracing` 桥接、文件/异步 writer（M1） |
-| `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、查询/接触事件/调试数据、`NullPhysicsBackend`、可复用契约测试；无求解器 | 🟡 契约 | 引擎侧胶水与外部后端接入（M6） |
+| `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试；无求解器 | 🟡 原型 | M6 批次 B 场景组件、批次 C 调试渲染与开销基准 |
 | `mir-editor-core` | UI 无关的文档/选择/类型化命令与撤销栈/Inspector 字段描述/视口数学/PIE 状态机，headless 测试 | 🟡 契约 | 完整编辑器核心与 UI 后端 spike（M12） |
 
 > 现状细节与已知问题见 §14。除上表 14 个已有内容的子 crate 外，其余 crate 目前均为空壳（仅含模块文档）；
@@ -1116,8 +1116,9 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 6. DPI 缩放尚未处理；窗口尺寸仅以物理像素记录，未适配高 DPI 显示器。
 7. `vulkanalia` 已接入 `mir-render` 且校验层可用；.NET 11 宿主仍未接入；
    `mir-script`、`mir-bindgen`、`managed/` 仍为空壳，需 M8 落地。
-8. 当前没有物理求解器（这是新约束）：`mir-physics` 已提供可编译的契约骨架与 `NullPhysicsBackend`，
-   但求解器仍须由外部自研后端提供；引擎侧固定步/句柄表/坐标转换胶水留待 M6，v0.4 起需接入外部后端。
+8. 当前没有物理求解器（这是新约束）：`mir-physics` 已提供契约、`PhysicsRuntime` 固定步/句柄表/查询转发、
+   显式坐标 interop 与 `NullPhysicsBackend`；求解器仍须由外部自研后端提供。M6 批次 B 将接入场景组件，
+   批次 C 补调试形状渲染与开销基准，v0.4 起需接入外部后端。
 9. 编辑器 UI 后端尚未选定：`mir-editor-core` 已有 UI 无关契约骨架（headless 测试通过），
    `mir-editor-ui`/`mir-editor-gpui`/`mir-editor-egui` 仍为空壳；GPUI/egui 需在 M12 前完成 spike 与 ADR-0009。
 10. Vulkan builder 只保存切片指针，临时数组在 release 下可能失效；本次已修复一处，后续 unsafe 审查需持续检查
@@ -1239,7 +1240,8 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **M5 批次 E（IBL）**：HDR/RGBE 资产链路、cubemap/irradiance/prefiltered/BRDF LUT 预计算、set 3 全局 IBL 与目视对比。
 - [x] **M5 批次 F（CSM）**：4 级阴影图、depth-only pass、set 4 全局阴影绑定与 3×3 PCF，开/关目视对比通过。
 - [x] **M5 批次 G（wgpu 路径）**：GLB cook 三输出、异步加载与程序化回退，Gate 5/7 通过；Gate 6 因本机 release 权限阻断以 debug 1080p 数据记录。
-- [x] **M5 / v0.3 PBR Scene**：批次 A–G 全部完成；下一步进入 M6 物理接口胶水，再按 §8.2 推进游戏框架、C# 脚本、音频、动画、UI、编辑器与打包。
+- [x] **M5 / v0.3 PBR Scene**：批次 A–G 全部完成。
+- [x] **M6 批次 A（物理胶水）**：`PhysicsRuntime` 固定步/句柄表/查询转发、显式坐标 interop、主循环与门面接入、mock 后端契约测试通过；下一步批次 B 场景组件。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 
 ---

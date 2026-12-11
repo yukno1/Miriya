@@ -15,9 +15,14 @@ path = "scene_roundtrip.rs"
 name = "asset_pipeline"
 path = "asset_pipeline.rs"
 
+[[test]]
+name = "physics_contract"
+path = "physics_contract.rs"
+
 [dev-dependencies]
 mir-asset = { path = "../crates/mir-asset" }
 mir-build = { path = "../tools/mir-build" }
 mir-math = { path = "../crates/mir-math" }
+mir-physics = { path = "../crates/mir-physics" }
 mir-scene = { path = "../crates/mir-scene" }
 mir-serialize = { path = "../crates/mir-serialize" }

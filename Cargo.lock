@@ -1720,6 +1720,7 @@ dependencies = [
  "mir-input",
  "mir-log",
  "mir-math",
+ "mir-physics",
  "mir-render",
  "mir-window",
 ]
@@ -1944,6 +1945,7 @@ dependencies = [
  "mir-input",
  "mir-log",
  "mir-math",
+ "mir-physics",
  "mir-render",
  "mir-scene",
  "mir-window",
@@ -1956,6 +1958,7 @@ dependencies = [
  "mir-asset",
  "mir-build",
  "mir-math",
+ "mir-physics",
  "mir-scene",
  "mir-serialize",
 ]
