@@ -23,6 +23,10 @@ path = "physics_contract.rs"
 name = "physics_scene_sync"
 path = "physics_scene_sync.rs"
 
+[[test]]
+name = "physics_backend_example"
+path = "physics_backend_example.rs"
+
 [dev-dependencies]
 mir-asset = { path = "../crates/mir-asset" }
 mir-build = { path = "../tools/mir-build" }

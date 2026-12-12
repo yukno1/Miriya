@@ -1,7 +1,7 @@
 # M6 任务清单（物理接口：引擎侧胶水 → 场景组件 → 调试渲染 → 外部后端接入）
 
 - 日期：2026-12-11（批次 A 计划与复核同日完成）
-- 状态：**批次 A–C 完成**（固定步胶水、句柄表、查询/事件/调试转发、主循环接入、场景物理组件与快照 v2、调试形状应用侧提交与 criterion 开销基准通过；Gate 1–6 中 Gate 1–4/6 通过，Gate 5 按 dev profile 达标）；批次 D 待执行。
+- 状态：**批次 A–D 完成**（固定步胶水、句柄表、查询/事件/调试转发、主循环接入、场景物理组件与快照 v2、调试形状应用侧提交、criterion 开销基准与外部后端接入示例全部通过；Gate 1–6 通过，Gate 5 按 dev profile 达标）；M6 收口，下一步 M7。
 - 上游依据：`README.md` §8.2（M6）/ §9.9、`docs/adr/0008-物理后端接口.md`、`docs/adr/0003-坐标系与单位约定.md`。
 - 约束：仓库内**不实现物理求解器**；`PhysicsBackend` 契约保持厘米 / Z-up / 左手系，外部后端可显式适配其他约定；
   运行时 crate 不得依赖任何具体物理引擎；固定步 `dt` 上限 100 ms（README §5.5）。
@@ -38,7 +38,7 @@
 | **A** | `PhysicsRuntime`（固定步/句柄表/查询/事件/调试/插件安装）、显式 interop、主循环与门面接入、mock 契约测试 | 已有契约 | Gate 1–4、6 |
 | **B ✅** | `mir-scene` 物理组件与 Actor/Body 同步、场景快照中的物理引用 | A | 场景保存/加载后物理关联一致；无求解器 |
 | **C ✅** | 调试形状提交渲染层（仅可视化数据）、criterion 开销基准 | A | Gate 5 达标（dev profile）；渲染校验层不退化 |
-| **D** | 外部后端接入示例文档、ADR 状态收口、README 里程碑更新 | A–C | Gate 全过；外部作者可按文档接入 |
+| **D ✅** | 外部后端接入示例文档、ADR 状态收口、README 里程碑更新 | A–C | Gate 全过；外部作者可按文档接入 |
 
 ## 4. 批次 A 实施记录
 
@@ -94,4 +94,27 @@
   19 条 pass 均有耗时、校验层 0 error，`render_graph.dot` 无内容变化（Null 后端无调试形状）。
 - `.gitignore` 增加 `crates/*/target/`，忽略 criterion 在 crate 目录生成的报告目录；仓库内仍无物理求解器，
   新增 `unsafe` 为零，mock/形状后端只在 `tests/` 与 `benches/` 中。
+
+## 8. 批次 D 实施记录
+
+- `docs/physics-backend-integration.md`：新增外部后端接入指南，覆盖 `PhysicsBackend` 契约清单、
+  `PhysicsPlugin` / `PhysicsRuntime::use_plugin` 注入闭环（世界创建后替换被拒绝）、
+  `mir_physics::interop` 的 Y-up 显式适配、`assert_backend_contract` 自检与 dev-only 边界；
+  暂放 `docs/`，未来迁入规划中的 `docs/book/`。
+- `tests/physics_backend_example.rs`：测试专用 `YUpAdapterBackend` 委托 `NullPhysicsBackend`，
+  在边界转换位置/旋转/速度/形状/射线输入与命中法线/调试形状，不实现求解；`YUpAdapterPlugin`
+  演示 `use_plugin` 注入、世界生命周期、owner↔Body 映射与 `advance`/事件/调试闭环。
+  identity 四元数做保真，避免浮点误差触发契约自检的精确断言。
+- `crates/mir-physics/src/lib.rs`：crate 级 doc test 增加插件注入片段；`tests/Cargo.toml` 注册活示例测试。
+- `docs/adr/0008-物理后端接口.md`：补批次 D 落地记录，澄清 ADR 决策 5 的契约自检不是独立 crate，
+  更新“后续”措辞；README 同步阶段、crate 表、§9.9、§11.7、§14 与里程碑，标记 M6 完成、下一步 M7。
+- 验证：`cargo fmt --all -- --check`、`git diff --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace` 全绿（仅既有 unused dependency 警告）；`cargo test -p miriya-integration-tests --test physics_backend_example`
+  3 项通过；`cargo test --doc -p mir-physics` 2 项通过。
+- 回归：headless 1000 帧 GLB 场景就绪并提交 1 实例；wgpu 120 帧 57.8 FPS，19 条 pass 均有耗时，
+  校验层 0 error，`render_graph.dot` 无内容差异。Gate 5 沿用批次 C 的 dev profile 数据（约 0.082 ms），
+  release 权限阻断如实保留。
+- `cargo check --target x86_64-unknown-linux-gnu` 因本机未安装该 target（`E0463: can't find crate for core/std`）未能执行，
+  属环境限制，非本批次代码问题；README §14 的既有说明继续适用。
+- 新增 `unsafe` 为零，仓库内仍无物理求解器；示例后端只在 `tests/`，未改公共 API 或新增 workspace 成员。
 
