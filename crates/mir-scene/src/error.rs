@@ -25,6 +25,9 @@ pub enum SceneError {
     /// 快照编解码失败。
     #[error("场景快照编解码失败：{0}")]
     Serialize(#[from] mir_serialize::SerializeError),
+    /// 物理运行时同步失败。
+    #[error("物理同步失败：{0}")]
+    Physics(#[from] mir_physics::PhysicsError),
 }
 
 /// `mir-scene` 便捷结果类型。

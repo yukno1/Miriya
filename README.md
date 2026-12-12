@@ -8,7 +8,7 @@
 | 项目信息 | 说明 |
 |---|---|
 | 上游基线 | Unreal Engine **5.8.4**（同机目录 `../UnrealEngine`，仅作行为参考） |
-| 当前阶段 | **M6 · 物理接口进行中**（批次 A 引擎侧胶水已落地；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
+| 当前阶段 | **M6 · 物理接口进行中**（批次 A–B 引擎胶水与场景组件已落地；下一步批次 C 调试渲染与开销基准；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
 | 目标平台 | **Windows x64**；Linux 接口保留，暂不发布 |
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
@@ -353,6 +353,8 @@ run():
 - 外部后端通过 `PhysicsPlugin` 注册；引擎内置 `NullPhysicsBackend` 供 CI/服务器；提供可复用的后端契约测试。
 - 引擎负责坐标转换（UE Z-up ↔ 后端约定）、步进顺序、调试绘制收集；**不保证**外部后端的确定性，
   确定性由后端自行声明与测试。
+- `mir-scene` 的 `PhysicsBody` 组件按 Actor 稳定 ID 关联 `BodyId`/`ColliderId`，场景快照保存物理配置而不保存世代句柄；
+  `Static`/`Kinematic` 由场景推送变换，`Dynamic` 由物理回写场景。
 
 ### 5.7 编辑器与 UI 框架解耦
 
@@ -486,10 +488,10 @@ Miriya/
 | `mir-window` | winit 0.30 窗口/事件循环、raw-window-handle、光标捕获与失焦自动释放 | 🟡 原型 | DPI 缩放、挂起/恢复处理（M2 剩余） |
 | `mir-asset` | UUIDv7 `AssetId`、类型化句柄、注册表/依赖图/缓存分离、rayon 异步加载、`.miasset` 分块 zstd 容器、glTF/PNG/KTX2/HDR/WAV/OGG 导入、notify 热重载与可诊断错误；GLB cook 拆 mesh/material/albedo 三输出 | ✅ 可用 | M13 接入 cook/pack；FLAC/FBX 导入留待后续 |
 | `mir-image` | PNG → RGBA8、KTX2 头解析与透传、Radiance RGBE HDR 解码与 f16 转换、图像数据错误化 | ✅ 可用 | 压缩格式支持；HDR mip 链生成 |
-| `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照、自由相机 | ✅ 可用 | M4 接入资产引用；M6 物理组件；M7 游戏框架 |
+| `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照（v2 含物理配置）、`PhysicsBody` 组件与 Actor↔Body 同步、自由相机 | ✅ 可用 | M4 接入资产引用；M7 游戏框架 |
 | `mir-serialize` | 版本化快照头（magic/version/schema hash）+ postcard 编解码与可诊断错误 | ✅ 可用 | M13 打包清单复用版本化头 |
 | `mir-log` | 全局 logger、五级宏、控制台输出、含单元测试，纯 std | ✅ 可用 | `tracing` 桥接、文件/异步 writer（M1） |
-| `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试；无求解器 | 🟡 原型 | M6 批次 B 场景组件、批次 C 调试渲染与开销基准 |
+| `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发/owner 枚举、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试；无求解器 | 🟡 原型 | M6 批次 C 调试渲染与开销基准、批次 D 外部后端接入示例 |
 | `mir-editor-core` | UI 无关的文档/选择/类型化命令与撤销栈/Inspector 字段描述/视口数学/PIE 状态机，headless 测试 | 🟡 契约 | 完整编辑器核心与 UI 后端 spike（M12） |
 
 > 现状细节与已知问题见 §14。除上表 14 个已有内容的子 crate 外，其余 crate 目前均为空壳（仅含模块文档）；
@@ -658,6 +660,7 @@ Miriya/
 - `ActorComponent` 生命周期（BeginPlay/EndPlay/Serialize）显式定义；Tick 可按距离/可见性关闭。
 - 引用用资产 ID（稳定），不用路径；保存/加载走反射序列化；PIE 通过克隆 World，不污染编辑器状态。
 - 关卡流式（World Partition 简化）列为 N2；先实现单关卡 + 子场景挂载。
+- M6 批次 B 已接入 `PhysicsBody` 组件与 `Level::sync_physics`：保存→加载后按 ActorId 重建物理关联，快照不含世代句柄。
 - 验收：保存→加载→再保存的 golden 一致；Actor 重命名/删除不破坏引用。
 
 ### 9.6 `mir-render` / `mir-shader`：双后端渲染（wgpu 首选，Vulkan 回退）
@@ -1241,7 +1244,8 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **M5 批次 F（CSM）**：4 级阴影图、depth-only pass、set 4 全局阴影绑定与 3×3 PCF，开/关目视对比通过。
 - [x] **M5 批次 G（wgpu 路径）**：GLB cook 三输出、异步加载与程序化回退，Gate 5/7 通过；Gate 6 因本机 release 权限阻断以 debug 1080p 数据记录。
 - [x] **M5 / v0.3 PBR Scene**：批次 A–G 全部完成。
-- [x] **M6 批次 A（物理胶水）**：`PhysicsRuntime` 固定步/句柄表/查询转发、显式坐标 interop、主循环与门面接入、mock 后端契约测试通过；下一步批次 B 场景组件。
+- [x] **M6 批次 A（物理胶水）**：`PhysicsRuntime` 固定步/句柄表/查询转发、显式坐标 interop、主循环与门面接入、mock 后端契约测试通过。
+- [x] **M6 批次 B（场景物理组件）**：`PhysicsBody` 组件、Actor↔Body 同步、场景快照 v2 保存物理配置；保存/加载后关联一致，下一步批次 C 调试渲染与开销基准。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 
 ---

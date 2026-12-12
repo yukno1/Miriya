@@ -6,6 +6,7 @@ use mir_math::{Transform, Vec3};
 
 use crate::actor::ActorId;
 use crate::error::Result;
+use crate::physics::PhysicsBodySnapshot;
 use crate::scene::Scene;
 
 const fn fnv1a(input: &str) -> u32 {
@@ -21,7 +22,7 @@ const fn fnv1a(input: &str) -> u32 {
 }
 
 /// `SceneSnapshot` 字段布局的确定性哈希；字段变化时需更新版本字符串。
-pub const SCENE_SCHEMA_HASH: u32 = fnv1a("mir-scene::SceneSnapshot@v1");
+pub const SCENE_SCHEMA_HASH: u32 = fnv1a("mir-scene::SceneSnapshot@v2");
 
 /// 单个 Actor 的快照记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +31,9 @@ pub struct ActorSnapshot {
     pub name: String,
     pub parent: Option<ActorId>,
     pub transform: Transform,
+    /// 物理配置（不含运行时句柄）。
+    #[serde(default)]
+    pub physics: Option<PhysicsBodySnapshot>,
 }
 
 /// 场景快照。
@@ -49,11 +53,16 @@ impl SceneSnapshot {
             .filter_map(|id| {
                 let meta = scene.level.meta(id)?;
                 let transform = scene.level.transform(id)?;
+                let physics = scene
+                    .level
+                    .physics_body(id)
+                    .map(|component| component.config.clone());
                 Some(ActorSnapshot {
                     id,
                     name: meta.name.clone(),
                     parent: scene.level.parent(id),
                     transform: *transform,
+                    physics,
                 })
             })
             .collect();
@@ -73,6 +82,9 @@ impl SceneSnapshot {
             scene
                 .level
                 .spawn_actor_with_id(actor.id, actor.name.clone(), actor.transform)?;
+            if let Some(config) = &actor.physics {
+                scene.level.set_physics_body(actor.id, config.clone())?;
+            }
         }
         for actor in &self.actors {
             if let Some(parent) = actor.parent {
@@ -102,7 +114,7 @@ mod tests {
 
     #[test]
     fn schema_hash_is_stable() {
-        assert_eq!(SCENE_SCHEMA_HASH, fnv1a("mir-scene::SceneSnapshot@v1"));
+        assert_eq!(SCENE_SCHEMA_HASH, fnv1a("mir-scene::SceneSnapshot@v2"));
     }
 
     #[test]

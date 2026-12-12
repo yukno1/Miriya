@@ -1845,6 +1845,7 @@ dependencies = [
  "criterion",
  "mir-ecs",
  "mir-math",
+ "mir-physics",
  "mir-serialize",
  "serde",
  "thiserror 2.0.21",

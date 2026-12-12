@@ -210,6 +210,13 @@ impl PhysicsRuntime {
         self.bodies.get(&body).copied()
     }
 
+    /// 当前已附加刚体的 owner（顺序不确定）。
+    ///
+    /// 供场景层对账：已从场景移除的 Actor 可据此清理运行时映射。
+    pub fn attached_owners(&self) -> impl Iterator<Item = u64> + '_ {
+        self.owners.keys().copied()
+    }
+
     /// 写入 owner 对应刚体的世界变换。
     pub fn set_body_transform(
         &mut self,
@@ -361,6 +368,9 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(runtime.body_for(101), Some(a));
         assert_eq!(runtime.owner_of(a), Some(101));
+        let mut owners: Vec<u64> = runtime.attached_owners().collect();
+        owners.sort_unstable();
+        assert_eq!(owners, vec![101, 202]);
 
         let collider = runtime
             .add_collider(101, ColliderDesc::default())

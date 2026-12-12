@@ -1,7 +1,7 @@
 # M6 任务清单（物理接口：引擎侧胶水 → 场景组件 → 调试渲染 → 外部后端接入）
 
 - 日期：2026-12-11（批次 A 计划与复核同日完成）
-- 状态：**批次 A 完成**（固定步胶水、句柄表、查询/事件/调试转发、主循环接入与 mock 契约测试通过；Gate 1–4/6 通过）；批次 B–D 待执行，Gate 5 开销基准留待批次 C。
+- 状态：**批次 A–B 完成**（固定步胶水、句柄表、查询/事件/调试转发、主循环接入、场景物理组件与快照 v2 关联重建通过；Gate 1–4/6 通过）；批次 C–D 待执行，Gate 5 开销基准留待批次 C。
 - 上游依据：`README.md` §8.2（M6）/ §9.9、`docs/adr/0008-物理后端接口.md`、`docs/adr/0003-坐标系与单位约定.md`。
 - 约束：仓库内**不实现物理求解器**；`PhysicsBackend` 契约保持厘米 / Z-up / 左手系，外部后端可显式适配其他约定；
   运行时 crate 不得依赖任何具体物理引擎；固定步 `dt` 上限 100 ms（README §5.5）。
@@ -36,7 +36,7 @@
 | 批次 | 内容 | 依赖 | 验收 |
 |---|---|---|---|
 | **A** | `PhysicsRuntime`（固定步/句柄表/查询/事件/调试/插件安装）、显式 interop、主循环与门面接入、mock 契约测试 | 已有契约 | Gate 1–4、6 |
-| **B** | `mir-scene` 物理组件与 Actor/Body 同步、场景快照中的物理引用 | A | 场景保存/加载后物理关联一致；无求解器 |
+| **B ✅** | `mir-scene` 物理组件与 Actor/Body 同步、场景快照中的物理引用 | A | 场景保存/加载后物理关联一致；无求解器 |
 | **C** | 调试形状提交渲染层（仅可视化数据）、criterion 开销基准 | A | Gate 5；渲染校验层不退化 |
 | **D** | 外部后端接入示例文档、ADR 状态收口、README 里程碑更新 | A–C | Gate 全过；外部作者可按文档接入 |
 
@@ -53,11 +53,26 @@
 - `tests/physics_contract.rs`：测试专用 `MockPhysicsBackend` 通过 `assert_backend_contract`，
   另验证 dt 截断/步数、接触事件只排空一次、调试形状收集、三类查询转发、句柄回收与插件安装。
 
-## 5. 验证记录
+## 5. 批次 B 实施记录
+
+- `crates/mir-physics/src/runtime.rs`：新增 `attached_owners()`，供场景层清理已移除 Actor 的刚体映射。
+- `crates/mir-scene/src/physics.rs`：新增 serde 友好的 `PhysicsBodyConfig`/`PhysicsColliderConfig`/`PhysicsBodySnapshot`、
+  运行时 `PhysicsBody` 组件（保存句柄与已应用配置）与 `PhysicsSyncReport`；不实现求解器。
+- `crates/mir-scene/src/scene.rs`：`Level` 暴露 `set_physics_body`/`remove_physics_body`/`physics_body` 和
+  `sync_physics`：未创建世界时空操作；按 ActorId 对账新增/删除刚体；配置变更重建碰撞体；
+  Static/Kinematic 推送世界变换，Dynamic 以父世界逆变换回写局部变换并保留 scale。
+- `crates/mir-scene/src/serialize.rs`：`SceneSnapshot` 升到 `@v2`，`ActorSnapshot.physics` 保存配置而非世代句柄；
+  加载后句柄为空，首次同步重建关联。
+- `tests/physics_scene_sync.rs`：测试专用 mock 后端验证双向句柄映射、快照重建、静态推送/动态回写、
+  配置变更重建、移除/销毁清理、无世界空操作与查询命中反查 Actor；mock 只在 `tests/` 中。
+
+## 6. 验证记录
 
 - `cargo fmt --all -- --check`、`git diff --check` 通过；`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿。
 - `cargo test -p miriya-integration-tests --test physics_contract`：3 项通过，含 mock 后端 `assert_backend_contract`。
+- 批次 B：`cargo test -p miriya-integration-tests --test physics_scene_sync`：5 项通过；`scene_roundtrip`：5 项通过，含快照 v2 物理配置往返。
 - `cargo run -- --headless --frames 1000 --no-validation --stats`：GLB 场景就绪并提交 1 实例，1000 帧无异常。
 - `cargo run -- --backend wgpu --frames 120 --stats --validation --graph-dump`：55.2 FPS，19 条 pass 均有耗时，校验层 0 error；`render_graph.dot` 无内容差异。
+- 批次 B 回归：headless 1000 帧稳定；wgpu 120 帧 55.3 FPS，19 条 pass 均有耗时，校验层 0 error，`render_graph.dot` 无内容差异。
 - 新增 `unsafe` 为零；仓库内仍无物理求解器，mock 后端只在 `tests/` 中存在。
 

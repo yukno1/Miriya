@@ -4,7 +4,8 @@ use std::f32::consts::FRAC_PI_2;
 
 use mir_math::{Quat, Transform, Vec3};
 use mir_scene::{
-    ActorId, ActorSnapshot, SCENE_SCHEMA_HASH, Scene, SceneError, SceneSnapshot, decode_scene,
+    ActorId, ActorSnapshot, PhysicsBodyConfig, PhysicsBodyKind, PhysicsColliderConfig,
+    PhysicsColliderShape, SCENE_SCHEMA_HASH, Scene, SceneError, SceneSnapshot, decode_scene,
     encode_scene,
 };
 
@@ -102,14 +103,46 @@ fn cyclic_parent_snapshot_is_rejected() {
                 name: "a".to_string(),
                 parent: Some(ActorId::new(2)),
                 transform: Transform::default(),
+                physics: None,
             },
             ActorSnapshot {
                 id: ActorId::new(2),
                 name: "b".to_string(),
                 parent: Some(ActorId::new(1)),
                 transform: Transform::default(),
+                physics: None,
             },
         ],
     };
     assert!(matches!(snapshot.to_scene(), Err(SceneError::Cycle(_))));
+}
+
+#[test]
+fn physics_config_survives_scene_snapshot_without_handles() {
+    let (mut scene, child) = build_scene();
+    let config = PhysicsBodyConfig {
+        kind: PhysicsBodyKind::Kinematic,
+        linear_velocity: Vec3::new(10.0, 20.0, 30.0),
+        colliders: vec![PhysicsColliderConfig {
+            shape: PhysicsColliderShape::Box {
+                half_extents: Vec3::new(50.0, 25.0, 10.0),
+            },
+            offset: Vec3::new(1.0, 2.0, 3.0),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    scene
+        .level
+        .set_physics_body(child, config.clone())
+        .expect("设置物理配置失败");
+
+    let bytes = encode_scene(&scene).expect("保存场景失败");
+    let loaded = decode_scene(&bytes).expect("加载场景失败");
+    let restored = loaded
+        .level
+        .physics_body(child)
+        .expect("物理组件应在加载后恢复");
+    assert_eq!(restored.config, config);
+    assert!(restored.body().is_none(), "快照不得包含运行时句柄");
 }

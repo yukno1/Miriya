@@ -1,13 +1,15 @@
 //! Level / Scene 顶层模型。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mir_ecs::{Entity, Ref, World};
 use mir_math::{Transform, Vec3};
+use mir_physics::{BodyId, BodyTransform, ColliderId, PhysicsRuntime};
 
 use crate::actor::{ActorId, ActorMeta, Children, Parent};
 use crate::error::{Result, SceneError};
 use crate::hierarchy::{WorldTransforms, would_create_cycle};
+use crate::physics::{PhysicsBody, PhysicsBodyConfig, PhysicsBodyKind, PhysicsSyncReport};
 
 /// 层级计算用的紧凑记录，按 ActorId 排序；所有修改都经 Level API 同步。
 #[derive(Debug, Clone, Copy)]
@@ -15,6 +17,18 @@ pub(crate) struct ActorRecord {
     pub id: ActorId,
     pub transform: Transform,
     pub parent: Option<ActorId>,
+}
+
+#[derive(Clone, Debug)]
+struct PhysicsSyncItem {
+    id: ActorId,
+    config: PhysicsBodyConfig,
+    applied: Option<PhysicsBodyConfig>,
+    body: Option<BodyId>,
+    colliders: Vec<Option<ColliderId>>,
+    world: Transform,
+    parent_world: Option<Transform>,
+    local_scale: Vec3,
 }
 
 /// 关卡：ECS World + 稳定 Actor 索引 + 层级关系。
@@ -189,6 +203,169 @@ impl Level {
         let entity = self.try_entity(id)?;
         self.world.insert(entity, transform)?;
         self.set_record_transform(id, transform);
+        Ok(())
+    }
+
+    /// Actor 上的物理组件（只读）。
+    pub fn physics_body(&self, id: ActorId) -> Option<Ref<'_, PhysicsBody>> {
+        self.world.get::<PhysicsBody>(self.entity(id)?)
+    }
+
+    /// 设置或替换 Actor 的物理配置；保留运行时句柄，变更在下次同步时应用。
+    pub fn set_physics_body(&mut self, id: ActorId, config: PhysicsBodyConfig) -> Result<()> {
+        let entity = self.try_entity(id)?;
+        let runtime_state = self.world.get::<PhysicsBody>(entity).map(|body| {
+            (
+                body.body(),
+                body.collider_handles(),
+                body.applied_config().cloned(),
+            )
+        });
+        let mut component = PhysicsBody::new(config);
+        if let Some((body, colliders, applied)) = runtime_state {
+            component.set_runtime_state(body, colliders, applied);
+        }
+        self.world.insert(entity, component)?;
+        Ok(())
+    }
+
+    /// 移除 Actor 的物理组件；运行时刚体在下次同步时删除。
+    pub fn remove_physics_body(&mut self, id: ActorId) -> Result<()> {
+        let entity = self.try_entity(id)?;
+        if self.world.get::<PhysicsBody>(entity).is_some() {
+            self.world.remove::<PhysicsBody>(entity)?;
+        }
+        Ok(())
+    }
+
+    /// 场景与物理运行时对账：新增/删除刚体、重建碰撞体、按类型推送或回写变换。
+    pub fn sync_physics(&mut self, runtime: &mut PhysicsRuntime) -> Result<PhysicsSyncReport> {
+        let mut report = PhysicsSyncReport::default();
+        if !runtime.world_created() {
+            return Ok(report);
+        }
+
+        let items = self.collect_physics_sync_items()?;
+        let scene_owners: HashSet<u64> = items.iter().map(|item| item.id.get()).collect();
+        for owner in runtime.attached_owners().collect::<Vec<_>>() {
+            if !scene_owners.contains(&owner) {
+                runtime.remove_body(owner)?;
+                report.removed += 1;
+            }
+        }
+
+        for item in items {
+            let owner = item.id.get();
+            if item.body.is_none() && runtime.body_for(owner).is_some() {
+                runtime.remove_body(owner)?;
+                report.removed += 1;
+            }
+
+            if runtime.body_for(owner).is_none() {
+                let body = runtime.attach_body(owner, item.config.rigid_body_desc(&item.world))?;
+                let mut colliders = Vec::with_capacity(item.config.colliders.len());
+                for config in &item.config.colliders {
+                    colliders.push(runtime.add_collider(owner, (*config).into())?);
+                }
+                self.update_physics_handles(item.id, body, colliders, item.config.clone())?;
+                report.attached += 1;
+                continue;
+            }
+
+            if item.applied.as_ref() != Some(&item.config) {
+                for collider in item.colliders.iter().flatten() {
+                    let _ = runtime.remove_collider(*collider);
+                }
+                let mut colliders = Vec::with_capacity(item.config.colliders.len());
+                for config in &item.config.colliders {
+                    colliders.push(runtime.add_collider(owner, (*config).into())?);
+                }
+                let body = runtime
+                    .body_for(owner)
+                    .expect("body_for checked before rebuild");
+                self.update_physics_handles(item.id, body, colliders, item.config.clone())?;
+                report.rebuilt += 1;
+            }
+
+            match item.config.kind {
+                PhysicsBodyKind::Static | PhysicsBodyKind::Kinematic => {
+                    runtime.set_body_transform(
+                        owner,
+                        BodyTransform {
+                            position: item.world.position,
+                            rotation: item.world.rotation,
+                        },
+                    )?;
+                }
+                PhysicsBodyKind::Dynamic => {
+                    let physics = runtime.body_transform(owner)?;
+                    let mut world =
+                        Transform::new(physics.position, physics.rotation, item.local_scale);
+                    if let Some(parent_world) = item.parent_world {
+                        let inverse = parent_world.inverse().ok_or_else(|| {
+                            SceneError::Corrupt(format!("Actor {:?} 的父世界变换不可逆", item.id))
+                        })?;
+                        world = inverse.compose(&world);
+                        world.scale = item.local_scale;
+                    }
+                    self.set_transform(item.id, world)?;
+                    report.pulled += 1;
+                }
+            }
+        }
+
+        Ok(report)
+    }
+
+    fn collect_physics_sync_items(&self) -> Result<Vec<PhysicsSyncItem>> {
+        let transforms = self.world_transforms()?;
+        let mut items = Vec::new();
+        for id in self.actors() {
+            let Some(entity) = self.entity(id) else {
+                continue;
+            };
+            let Some(body) = self.world.get::<PhysicsBody>(entity) else {
+                continue;
+            };
+            let Some(world_matrix) = transforms.get(id) else {
+                continue;
+            };
+            let parent_world = self
+                .parent(id)
+                .and_then(|parent| transforms.get(parent))
+                .map(Transform::from_matrix);
+            let local_scale = self
+                .transform(id)
+                .map(|transform| transform.scale)
+                .unwrap_or(Vec3::ONE);
+            items.push(PhysicsSyncItem {
+                id,
+                config: body.config.clone(),
+                applied: body.applied_config().cloned(),
+                body: body.body(),
+                colliders: body.collider_handles(),
+                world: Transform::from_matrix(world_matrix),
+                parent_world,
+                local_scale,
+            });
+        }
+        Ok(items)
+    }
+
+    fn update_physics_handles(
+        &mut self,
+        id: ActorId,
+        body: BodyId,
+        colliders: Vec<ColliderId>,
+        config: PhysicsBodyConfig,
+    ) -> Result<()> {
+        let entity = self.try_entity(id)?;
+        let mut component = self
+            .world
+            .get_mut::<PhysicsBody>(entity)
+            .ok_or(SceneError::MissingActor(id))?;
+        component.set_handles(body, colliders);
+        component.mark_applied(config);
         Ok(())
     }
 
