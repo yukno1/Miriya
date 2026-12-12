@@ -18,6 +18,8 @@ use miriya_engine::scene::{
     ActorId, Camera, CameraController, CameraInput, Level, WorldTransforms,
 };
 
+mod debug_shapes;
+
 /// 演示物体使用的程序化几何（R-12）。
 #[derive(Debug, Clone, Copy)]
 enum Prop {
@@ -53,6 +55,10 @@ struct Game {
     /// 网格句柄（渲染初始化后才能创建，故惰性创建）。
     meshes: Option<(MeshHandle, MeshHandle, MeshHandle)>,
     mesh_failed: bool,
+    /// M6 批次 C：物理调试形状使用的常驻低模网格，与演示网格分离。
+    debug_cube: Option<MeshHandle>,
+    debug_sphere: Option<MeshHandle>,
+    debug_meshes_failed: bool,
     /// 材质句柄（R-12：metallic/roughness 梯度 + 金圆环 + 自发光球），惰性创建。
     materials: Vec<MaterialHandle>,
     materials_failed: bool,
@@ -186,6 +192,9 @@ impl Game {
             glb_failed: false,
             meshes: None,
             mesh_failed: false,
+            debug_cube: None,
+            debug_sphere: None,
+            debug_meshes_failed: false,
             materials: Vec::new(),
             materials_failed: false,
             demo_texture: None,
@@ -198,6 +207,35 @@ impl Game {
             pass_time_total: Vec::new(),
             pass_time_frames: 0,
             last_submitted: 0,
+        }
+    }
+
+    /// 惰性上传物理调试形状的常驻网格；失败后不每帧重试。
+    fn ensure_debug_meshes(&mut self, ctx: &mut EngineContext) {
+        if self.debug_meshes_failed || (self.debug_cube.is_some() && self.debug_sphere.is_some()) {
+            return;
+        }
+        if self.debug_cube.is_none() {
+            match ctx.renderer.create_mesh(&miriya_engine::render::cube()) {
+                Ok(handle) => self.debug_cube = Some(handle),
+                Err(error) => {
+                    eprintln!("调试立方体网格上传失败：{error}");
+                    self.debug_meshes_failed = true;
+                    return;
+                }
+            }
+        }
+        if self.debug_sphere.is_none() {
+            match ctx
+                .renderer
+                .create_mesh(&miriya_engine::render::sphere(1.0, 12, 8))
+            {
+                Ok(handle) => self.debug_sphere = Some(handle),
+                Err(error) => {
+                    eprintln!("调试球体网格上传失败：{error}");
+                    self.debug_meshes_failed = true;
+                }
+            }
         }
     }
 
@@ -705,6 +743,29 @@ impl AppState for Game {
         } else {
             self.last_submitted = 0;
         }
+
+        // M6 批次 C：物理调试形状只在当前帧有效，必须同帧转换并提交，不缓存引用。
+        self.ensure_debug_meshes(ctx);
+        let mut debug_submitted = 0_usize;
+        if let (Some(cube), Some(sphere)) = (self.debug_cube, self.debug_sphere) {
+            for shape in ctx
+                .physics
+                .debug_shapes()
+                .iter()
+                .take(debug_shapes::MAX_DEBUG_SHAPES)
+            {
+                let Some((kind, instance)) = debug_shapes::instance_for(shape) else {
+                    continue;
+                };
+                let mesh = match kind {
+                    debug_shapes::DebugMesh::Cube => cube,
+                    debug_shapes::DebugMesh::Sphere => sphere,
+                };
+                ctx.renderer.submit(mesh, instance);
+                debug_submitted += 1;
+            }
+        }
+        self.last_submitted += debug_submitted;
 
         ctx.renderer.end_frame();
 

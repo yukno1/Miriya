@@ -8,7 +8,7 @@
 | 项目信息 | 说明 |
 |---|---|
 | 上游基线 | Unreal Engine **5.8.4**（同机目录 `../UnrealEngine`，仅作行为参考） |
-| 当前阶段 | **M6 · 物理接口进行中**（批次 A–B 引擎胶水与场景组件已落地；下一步批次 C 调试渲染与开销基准；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
+| 当前阶段 | **M6 · 物理接口进行中**（批次 A–C 引擎胶水、场景组件与调试渲染已落地；下一步批次 D 外部后端接入示例；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
 | 目标平台 | **Windows x64**；Linux 接口保留，暂不发布 |
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
@@ -491,7 +491,7 @@ Miriya/
 | `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照（v2 含物理配置）、`PhysicsBody` 组件与 Actor↔Body 同步、自由相机 | ✅ 可用 | M4 接入资产引用；M7 游戏框架 |
 | `mir-serialize` | 版本化快照头（magic/version/schema hash）+ postcard 编解码与可诊断错误 | ✅ 可用 | M13 打包清单复用版本化头 |
 | `mir-log` | 全局 logger、五级宏、控制台输出、含单元测试，纯 std | ✅ 可用 | `tracing` 桥接、文件/异步 writer（M1） |
-| `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发/owner 枚举、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试；无求解器 | 🟡 原型 | M6 批次 C 调试渲染与开销基准、批次 D 外部后端接入示例 |
+| `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发/owner 枚举、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试、criterion 开销基准；无求解器 | 🟡 原型 | M6 批次 D 外部后端接入示例与 ADR 收口 |
 | `mir-editor-core` | UI 无关的文档/选择/类型化命令与撤销栈/Inspector 字段描述/视口数学/PIE 状态机，headless 测试 | 🟡 契约 | 完整编辑器核心与 UI 后端 spike（M12） |
 
 > 现状细节与已知问题见 §14。除上表 14 个已有内容的子 crate 外，其余 crate 目前均为空壳（仅含模块文档）；
@@ -908,7 +908,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 | 示例场景 GPU 帧时间 | ≤ 16.6 ms（60fps） |
 | 主线程 CPU 帧时间（逻辑+提取） | ≤ 4 ms |
 | 10k 实体变换更新 | ≤ 1 ms |
-| 物理接口调度/查询 | ≤ 0.2 ms（不含外部后端求解时间） |
+| 物理接口调度/查询 | ≤ 0.2 ms（不含外部后端求解时间；dev profile criterion：最重项 256 owner 句柄映射 81.7 µs，每帧合计约 0.082 ms；release 因本机权限阻断未跑） |
 | 资产冷加载 | 主线程单帧阻塞 ≤ 16 ms |
 | C# 脚本边界 | 每帧回调开销 ≤ 0.5 ms（示例场景） |
 | UI 开销 | ≤ 1 ms |
@@ -1120,7 +1120,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 7. `vulkanalia` 已接入 `mir-render` 且校验层可用；.NET 11 宿主仍未接入；
    `mir-script`、`mir-bindgen`、`managed/` 仍为空壳，需 M8 落地。
 8. 当前没有物理求解器（这是新约束）：`mir-physics` 已提供契约、`PhysicsRuntime` 固定步/句柄表/查询转发、
-   显式坐标 interop 与 `NullPhysicsBackend`；求解器仍须由外部自研后端提供。M6 批次 B 将接入场景组件，
+   显式坐标 interop 与 `NullPhysicsBackend`；求解器仍须由外部自研后端提供。M6 批次 B 已接入场景组件，
    批次 C 补调试形状渲染与开销基准，v0.4 起需接入外部后端。
 9. 编辑器 UI 后端尚未选定：`mir-editor-core` 已有 UI 无关契约骨架（headless 测试通过），
    `mir-editor-ui`/`mir-editor-gpui`/`mir-editor-egui` 仍为空壳；GPUI/egui 需在 M12 前完成 spike 与 ADR-0009。
@@ -1245,7 +1245,8 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **M5 批次 G（wgpu 路径）**：GLB cook 三输出、异步加载与程序化回退，Gate 5/7 通过；Gate 6 因本机 release 权限阻断以 debug 1080p 数据记录。
 - [x] **M5 / v0.3 PBR Scene**：批次 A–G 全部完成。
 - [x] **M6 批次 A（物理胶水）**：`PhysicsRuntime` 固定步/句柄表/查询转发、显式坐标 interop、主循环与门面接入、mock 后端契约测试通过。
-- [x] **M6 批次 B（场景物理组件）**：`PhysicsBody` 组件、Actor↔Body 同步、场景快照 v2 保存物理配置；保存/加载后关联一致，下一步批次 C 调试渲染与开销基准。
+- [x] **M6 批次 B（场景物理组件）**：`PhysicsBody` 组件、Actor↔Body 同步、场景快照 v2 保存物理配置；保存/加载后关联一致。
+- [x] **M6 批次 C（调试形状与基准）**：物理调试形状同帧提交现有渲染路径、每帧上限 256；criterion 引擎侧开销约 0.082 ms（dev profile），渲染校验层无退化；下一步批次 D 外部后端接入示例。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 
 ---

@@ -1,7 +1,7 @@
 # M6 任务清单（物理接口：引擎侧胶水 → 场景组件 → 调试渲染 → 外部后端接入）
 
 - 日期：2026-12-11（批次 A 计划与复核同日完成）
-- 状态：**批次 A–B 完成**（固定步胶水、句柄表、查询/事件/调试转发、主循环接入、场景物理组件与快照 v2 关联重建通过；Gate 1–4/6 通过）；批次 C–D 待执行，Gate 5 开销基准留待批次 C。
+- 状态：**批次 A–C 完成**（固定步胶水、句柄表、查询/事件/调试转发、主循环接入、场景物理组件与快照 v2、调试形状应用侧提交与 criterion 开销基准通过；Gate 1–6 中 Gate 1–4/6 通过，Gate 5 按 dev profile 达标）；批次 D 待执行。
 - 上游依据：`README.md` §8.2（M6）/ §9.9、`docs/adr/0008-物理后端接口.md`、`docs/adr/0003-坐标系与单位约定.md`。
 - 约束：仓库内**不实现物理求解器**；`PhysicsBackend` 契约保持厘米 / Z-up / 左手系，外部后端可显式适配其他约定；
   运行时 crate 不得依赖任何具体物理引擎；固定步 `dt` 上限 100 ms（README §5.5）。
@@ -37,7 +37,7 @@
 |---|---|---|---|
 | **A** | `PhysicsRuntime`（固定步/句柄表/查询/事件/调试/插件安装）、显式 interop、主循环与门面接入、mock 契约测试 | 已有契约 | Gate 1–4、6 |
 | **B ✅** | `mir-scene` 物理组件与 Actor/Body 同步、场景快照中的物理引用 | A | 场景保存/加载后物理关联一致；无求解器 |
-| **C** | 调试形状提交渲染层（仅可视化数据）、criterion 开销基准 | A | Gate 5；渲染校验层不退化 |
+| **C ✅** | 调试形状提交渲染层（仅可视化数据）、criterion 开销基准 | A | Gate 5 达标（dev profile）；渲染校验层不退化 |
 | **D** | 外部后端接入示例文档、ADR 状态收口、README 里程碑更新 | A–C | Gate 全过；外部作者可按文档接入 |
 
 ## 4. 批次 A 实施记录
@@ -75,4 +75,23 @@
 - `cargo run -- --backend wgpu --frames 120 --stats --validation --graph-dump`：55.2 FPS，19 条 pass 均有耗时，校验层 0 error；`render_graph.dot` 无内容差异。
 - 批次 B 回归：headless 1000 帧稳定；wgpu 120 帧 55.3 FPS，19 条 pass 均有耗时，校验层 0 error，`render_graph.dot` 无内容差异。
 - 新增 `unsafe` 为零；仓库内仍无物理求解器，mock 后端只在 `tests/` 中存在。
+
+## 7. 批次 C 实施记录
+
+- `crates/mir-physics/benches/physics_overhead.rs`：新增 criterion 基准，覆盖 `advance`（有/无世界）、
+  256 owner 句柄映射、三类查询转发与 64 个调试形状缓存；dev-only `ShapeBackend` 只返回固定形状，不实现求解。
+- `crates/miriya-app/src/debug_shapes.rs`：把 `DebugShape` 转成 `(MeshKind, InstanceData)` 纯数据；
+  `Line` 用细长立方体近似，`Box`/`Sphere` 复用常驻网格，颜色写入 `tint`，每帧上限 256；单测用合成形状覆盖三类映射。
+- `crates/miriya-app/src/main.rs`：常驻创建调试立方体/球体网格；在场景提交后、`end_frame` 前同帧提交调试形状，
+  提交数计入 `--stats` 的实例数；不新增 Pass、材质、公共 API 或坐标转换。
+- `docs/adr/0008-物理后端接口.md` 已补记调试形状消费边界；`README.md` 的过期“批次 B 将接入”表述同步修正。
+- 验证：`cargo test -p miriya-app debug_shapes` 6 项通过；`cargo bench --profile dev -p mir-physics --bench physics_overhead`
+  测得 `advance_without_world` 23.8 ns、`advance_with_world_null_backend` 71.4 ns、`body_handle_mapping_256` 81.7 µs、
+  `queries_null_backend` 143 ns、`debug_shape_cache_64` 299 ns；按每帧合计约 0.082 ms，满足 ≤ 0.2 ms。
+  release profile 仍被本机 `proc-macro2` probe 目录 `os error 5` 阻断，已如实标注为 dev profile 数据。
+- 回归：`cargo fmt --all -- --check`、`git diff --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace` 全绿；headless 1000 帧 GLB 场景就绪并提交 1 实例；wgpu 120 帧 57.1 FPS、
+  19 条 pass 均有耗时、校验层 0 error，`render_graph.dot` 无内容变化（Null 后端无调试形状）。
+- `.gitignore` 增加 `crates/*/target/`，忽略 criterion 在 crate 目录生成的报告目录；仓库内仍无物理求解器，
+  新增 `unsafe` 为零，mock/形状后端只在 `tests/` 与 `benches/` 中。
 

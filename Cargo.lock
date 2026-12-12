@@ -1813,6 +1813,7 @@ version = "0.1.0"
 name = "mir-physics"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "mir-math",
  "thiserror 2.0.21",
 ]

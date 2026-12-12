@@ -7,3 +7,10 @@ description = "Miriya physics backend interface (no solver)"
 [dependencies]
 mir-math = { path = "../mir-math" }
 thiserror.workspace = true
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "physics_overhead"
+harness = false
