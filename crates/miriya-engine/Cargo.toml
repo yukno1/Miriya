@@ -9,6 +9,7 @@ description = "Miriya game engine facade crate"
 mir-core = { path = "../mir-core" }
 mir-math = { path = "../mir-math" }
 mir-ecs = { path = "../mir-ecs" }
+mir-gameplay = { path = "../mir-gameplay" }
 mir-input = { path = "../mir-input" }
 mir-asset = { path = "../mir-asset" }
 mir-render = { path = "../mir-render" }

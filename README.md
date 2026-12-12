@@ -8,7 +8,7 @@
 | 项目信息 | 说明 |
 |---|---|
 | 上游基线 | Unreal Engine **5.8.4**（同机目录 `../UnrealEngine`，仅作行为参考） |
-| 当前阶段 | **M6 · 物理接口已完成**（批次 A–D 引擎胶水、场景组件、调试渲染与外部后端接入示例全部落地；下一步 M7 游戏框架与输入；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
+| 当前阶段 | **M7 · 游戏框架与输入已完成**（ECS 分阶段调度 + 输入 Action 映射/键位重绑/TOML + 游戏框架薄层 + FPS 闭环 Rust 骨架/HUD 文本接口/单槽位存档；C# 闭环顺延 M8；求解器仍由外部后端提供；Vulkan 特性对齐暂停） |
 | 目标平台 | **Windows x64**；Linux 接口保留，暂不发布 |
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
@@ -480,21 +480,22 @@ Miriya/
 
 | crate | 现状 | 成熟度 | 下一步（里程碑） |
 |---|---|---|---|
-| `mir-core` | `EngineConfig`（含 `validation`）/主循环、帧率限制、日志初始化 | 🟡 原型 | 拆 `EngineLoop`/`FramePipeline`、插件与退出资源（M2–M3） |
+| `mir-core` | `EngineConfig`（含 `validation`）/主循环、帧率限制、日志初始化；持有 ECS World/Schedule 与动作映射并在 tick 中驱动（M7），`AppState` 兼容 | ✅ 可用 | 拆 `EngineLoop`/`FramePipeline`、插件与退出资源 |
 | `mir-math` | glam newtype：`Vec2/3/4`、`Mat3/4`、`Quat`、`Transform`、`interop`（厘米/米集中转换）、`Aabb`/`Frustum`（含世界空间 AABB 变换），serde 数组表示，含测试 | ✅ 可用 | M4 补齐 `Ray`/`Plane`/`Color` 与 glTF/物理边界 interop |
-| `mir-ecs` | `hecs` 门面：世代 `Entity`、`Ref`/`Mut` 守卫、回调式查询、类型化 Resource、Added/Changed 变更追踪、`EcsError` | ✅ 可用 | M7 接入 `Schedule` 与并行查询 |
-| `mir-input` | winit 事件驱动的键鼠状态、按键沿、鼠标增量与失焦清理 | 🟡 原型 | Action 映射、键位重绑、手柄（M7） |
+| `mir-ecs` | `hecs` 门面：世代 `Entity`、`Ref`/`Mut` 守卫、回调式查询、类型化 Resource、Added/Changed 变更追踪、`EcsError`；M7 新增 `System`/分阶段 `Schedule`（固定步/100ms 截断/统一退出资源） | ✅ 可用 | 并行查询与变更过滤（另起 ADR） |
+| `mir-input` | winit 事件驱动的键鼠状态、按键沿、鼠标增量与失焦清理；M7 新增 `InputAction`（数字/轴/双轴）、`InputMappingContext`、修饰器、键位重绑与 TOML 持久化 | ✅ 可用 | 手柄热插拔（gilrs，可选） |
 | `mir-render` | 双后端（`wgpu` 默认优先、`vulkanalia` Vulkan 1.3 回退），公共 API 统一；交换链/深度/网格/材质/纹理上传、单 `.spv` 多入口、基础 PBR、RenderGraph（Vulkan 自动 barrier/别名/dump；wgpu 复用 pass 序与 dump）、两后端 GPU pass 时间戳、2 帧在飞行、Vulkan 管线缓存与自研显存子分配器、世代句柄、extract 侧视锥剔除；wgpu 路径已有多光源/纹理/SSAO/Bloom/IBL 预计算/CSM/GLB 场景 | 🟡 原型 | 恢复 Vulkan 特性对齐；M6 物理接口胶水 |
 | `mir-window` | winit 0.30 窗口/事件循环、raw-window-handle、光标捕获与失焦自动释放 | 🟡 原型 | DPI 缩放、挂起/恢复处理（M2 剩余） |
 | `mir-asset` | UUIDv7 `AssetId`、类型化句柄、注册表/依赖图/缓存分离、rayon 异步加载、`.miasset` 分块 zstd 容器、glTF/PNG/KTX2/HDR/WAV/OGG 导入、notify 热重载与可诊断错误；GLB cook 拆 mesh/material/albedo 三输出 | ✅ 可用 | M13 接入 cook/pack；FLAC/FBX 导入留待后续 |
 | `mir-image` | PNG → RGBA8、KTX2 头解析与透传、Radiance RGBE HDR 解码与 f16 转换、图像数据错误化 | ✅ 可用 | 压缩格式支持；HDR mip 链生成 |
-| `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照（v2 含物理配置）、`PhysicsBody` 组件与 Actor↔Body 同步、自由相机 | ✅ 可用 | M4 接入资产引用；M7 游戏框架 |
+| `mir-scene` | `Level`/`ActorId`/`ActorMeta`/`Parent`/`Children`、拓扑序世界矩阵、父子循环检测、稳定 ID 场景快照（v2 含物理配置）、`PhysicsBody` 组件与 Actor↔Body 同步、自由相机 | ✅ 可用 | M4 接入资产引用；游戏框架逻辑在 `mir-gameplay` |
+| `mir-gameplay` | M7 游戏框架薄层：`GameMode`/`GameState`/`PlayerController`/`Pawn`/`PlayerState` 对应物、生成/占有/重生/计分/输入路由、HUD 文本接口、单槽位存档（复用版本化快照） | ✅ 可用 | C# 玩法规则（M8）；多槽位/版本迁移 |
 | `mir-serialize` | 版本化快照头（magic/version/schema hash）+ postcard 编解码与可诊断错误 | ✅ 可用 | M13 打包清单复用版本化头 |
 | `mir-log` | 全局 logger、五级宏、控制台输出、含单元测试，纯 std | ✅ 可用 | `tracing` 桥接、文件/异步 writer（M1） |
 | `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发/owner 枚举、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试、criterion 开销基准、外部后端接入指南与 tests 活示例；无求解器 | ✅ 可用 | v0.4 外部自研后端接入；求解器仍由外部提供 |
 | `mir-editor-core` | UI 无关的文档/选择/类型化命令与撤销栈/Inspector 字段描述/视口数学/PIE 状态机，headless 测试 | 🟡 契约 | 完整编辑器核心与 UI 后端 spike（M12） |
 
-> 现状细节与已知问题见 §14。除上表 14 个已有内容的子 crate 外，其余 crate 目前均为空壳（仅含模块文档）；
+> 现状细节与已知问题见 §14。除上表 15 个已有内容的子 crate 外，其余 crate 目前均为空壳（仅含模块文档）；
 > 仓库不包含任何物理求解器实现。
 
 ---
@@ -1110,8 +1111,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 
 ### 14.2 已知问题（按里程碑优先修复）
 
-1. 24 个空壳 crate 尚未实现；`miriya-engine` 已 re-export 既有数学/ECS/场景/序列化/资产子系统，其余新模块随后续里程碑接入。
-2. ECS 已由 `hecs` 门面承载：世代 `Entity`、Resource 与 Added/Changed 可用；`Schedule`/并行查询/变更过滤仍待 M7 接入。
+1. 部分 crate 仍为空壳（仅模块文档）；`miriya-engine` 已 re-export 既有数学/ECS/场景/序列化/资产/输入/物理/gameplay 子系统，其余新模块随后续里程碑接入。
+2. ECS 已由 `hecs` 门面承载：世代 `Entity`、Resource、Added/Changed 与 M7 新增的 `System`/分阶段 `Schedule` 可用；并行查询与变更过滤（作为查询约束）推迟，另起 ADR。
 3. `mir-render` 已具备深度、网格、逐实例绘制、校验层、多帧在飞行、RenderGraph v0.5、单 `.spv` 多入口、
    持久化管线缓存、自研显存子分配器、材质系统、基础 PBR 与视锥剔除（M2 批次 A–F 全部完成）；
    wgpu 路径已完成 M5 批次 A–G 的纹理采样、多光源、HDR/ACES 两 pass 链、SSAO/Bloom、IBL 预计算、CSM 与 GLB 场景接入；Vulkan 回退路径暂停新特性、仍停留在批次 A 功能水平（批次划分见 `docs/plans/m5-material-lighting.md`）。
@@ -1250,6 +1251,10 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **M6 批次 B（场景物理组件）**：`PhysicsBody` 组件、Actor↔Body 同步、场景快照 v2 保存物理配置；保存/加载后关联一致。
 - [x] **M6 批次 C（调试形状与基准）**：物理调试形状同帧提交现有渲染路径、每帧上限 256；criterion 引擎侧开销约 0.082 ms（dev profile），渲染校验层无退化。
 - [x] **M6 批次 D（外部后端接入）**：`docs/physics-backend-integration.md` 接入指南、Y-up 适配器插件注入活示例与 crate doc test；下一步 M7 游戏框架与输入。
+- [x] **M7 批次 A（ECS 调度）**：`mir-ecs` 新增 `System`/分阶段 `Schedule`（固定步/100ms 截断/统一 `ExitRequested`），`mir-core` 驱动并保留 `AppState`；ADR-0015 记录归属与依赖决定；headless 1000 帧通过。
+- [x] **M7 批次 B（输入映射）**：`mir-input` 新增动作（数字/轴/双轴）、`InputMappingContext`、修饰器、键位重绑与 TOML 持久化；暂停/失焦不穿透；接入主循环。
+- [x] **M7 批次 C（游戏框架）**：`mir-gameplay` 薄层（GameMode/Controller/Pawn/PlayerState 对应物、生成/占有/重生/计分/输入路由），门面导出 gameplay。
+- [x] **M7 批次 D（FPS 闭环）**：示例应用移动/射击/死亡/重开 Rust 骨架、HUD 文本接口、单槽位存档；Gate 通过；C# 闭环顺延 M8/v0.4。下一步 M8 C# 脚本运行时。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 
 ---

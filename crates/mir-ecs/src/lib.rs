@@ -9,12 +9,16 @@ mod change;
 mod entity;
 mod error;
 mod resource;
+mod schedule;
+mod system;
 mod world;
 
 pub use change::{ChangeKind, ChangeTracker};
 pub use entity::Entity;
 pub use error::{EcsError, Result};
 pub use resource::{Resource, Resources};
+pub use schedule::{ExitRequested, FixedStepAccumulator, MAX_FRAME_DT, Schedule};
+pub use system::{System, SystemStage};
 pub use world::{Component, Mut, Ref, World};
 
 #[cfg(test)]

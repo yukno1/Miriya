@@ -9,3 +9,6 @@ managed/**/obj/
 .idea/
 .codebuddy/
 .github/
+
+# M7：运行时单槽位存档（示例应用退出时生成）
+/saves/

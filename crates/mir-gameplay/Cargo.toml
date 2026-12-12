@@ -3,3 +3,11 @@ name = "mir-gameplay"
 version.workspace = true
 edition.workspace = true
 description = "Miriya gameplay framework"
+
+[dependencies]
+mir-ecs = { path = "../mir-ecs" }
+mir-input = { path = "../mir-input" }
+mir-math = { path = "../mir-math" }
+mir-serialize = { path = "../mir-serialize" }
+serde = { workspace = true }
+thiserror = { workspace = true }

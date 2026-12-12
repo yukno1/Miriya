@@ -35,6 +35,8 @@ image = "0.25"
 symphonia = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 anyhow = "1"
+# M7：输入动作映射的键位重绑配置持久化（TOML）。
+toml = "0.8"
 
 # 本机 MSVC 18 的 cl.exe 在 zstd-sys 使用 /Z7 时触发 D8050；
 # 仅对该 C 依赖关闭 profile 调试信息，不影响引擎自身的 debug 构建。

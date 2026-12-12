@@ -6,3 +6,6 @@ description = "Miriya input system"
 
 [dependencies]
 mir-math = { path = "../mir-math" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }

@@ -1,12 +1,25 @@
-//! 输入子系统：键盘与鼠标状态的统一管理。
+//! 输入子系统：键盘与鼠标状态、语义动作映射与键位重绑。
 //!
 //! 平台层（mir-window）把窗口事件翻译成 [`InputState`] 更新；
 //! 主循环每帧调用 [`InputState::end_frame`] 清理"按下/抬起沿"。
+//! [`InputMappingContext`] 在原始状态之上求值语义动作（数字/轴/双轴）。
+
+#![forbid(unsafe_code)]
 
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
+mod action;
+mod mapping;
+
+pub use action::{ActionKind, ActionValue, Binding, InputAction, Modifier, Vec2Axis};
+pub use mapping::{
+    ActionBindingConfig, InputBindingsConfig, InputError, InputMappingContext, Result,
+};
+
 /// 物理键位（按键盘位置，不随布局变化）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum KeyCode {
     Unknown,
     A,
@@ -80,7 +93,7 @@ pub enum KeyCode {
     ArrowRight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MouseButton {
     Left,
     Right,

@@ -55,6 +55,11 @@ pub trait AppState {
 pub struct EngineContext {
     pub time: Time,
     pub input: mir_input::InputState,
+    /// 语义动作映射（M7）。应用可在 `on_start` 注册动作；主循环每帧推进其计时。
+    pub mapping: mir_input::InputMappingContext,
+    /// ECS 世界与分阶段系统调度（M7）。`AppState` 回调仍可用，调度在其之前执行。
+    pub world: mir_ecs::World,
+    pub schedule: mir_ecs::Schedule,
     pub renderer: mir_render::RenderContext,
     pub assets: mir_asset::AssetServer,
     pub stats: FrameStats,
@@ -112,6 +117,13 @@ fn make_context(config: &EngineConfig) -> EngineContext {
     EngineContext {
         time: Time::new(),
         input: mir_input::InputState::default(),
+        mapping: mir_input::InputMappingContext::new(),
+        world: {
+            let mut world = mir_ecs::World::new();
+            world.insert_resource(mir_ecs::ExitRequested(false));
+            world
+        },
+        schedule: mir_ecs::Schedule::new(),
         renderer: mir_render::RenderContext::new(config.width, config.height)
             .with_validation(config.validation)
             .with_backend(config.backend),
@@ -138,6 +150,30 @@ fn tick(
     if let Err(error) = ctx.physics.advance(dt) {
         mir_log::error!("物理固定步推进失败：{error}");
     }
+
+    // 把渲染/窗口侧的退出请求同步进 ECS 资源，供系统读取；
+    // 再驱动分阶段系统调度（M7），系统也可通过 ExitRequested 反写退出。
+    if ctx.renderer.exit_requested
+        && let Some(exit) = ctx.world.get_resource_mut::<mir_ecs::ExitRequested>()
+    {
+        exit.0 = true;
+    }
+    if let Err(error) = ctx
+        .schedule
+        .run(&mut ctx.world, std::time::Duration::from_secs_f32(dt))
+    {
+        mir_log::error!("系统调度失败：{error}");
+    }
+    if ctx
+        .world
+        .get_resource::<mir_ecs::ExitRequested>()
+        .is_some_and(|exit| exit.0)
+    {
+        ctx.request_exit();
+    }
+
+    // 推进动作映射计时（长按等），使 app.on_update 读到当帧的动作状态。
+    ctx.mapping.tick(&ctx.input, dt);
     app.on_update(ctx, dt);
     app.on_render(ctx);
     ctx.stats.update(dt);
@@ -346,5 +382,46 @@ mod tests {
         // 主循环消费后回到 None（headless 下不会被消费，仍保留请求）。
         assert_eq!(ctx.cursor_capture_request.take(), Some(false));
         assert_eq!(ctx.cursor_capture_request, None);
+    }
+
+    #[test]
+    fn schedule_drives_systems_and_exit_request_propagates() {
+        let engine = Engine::new(EngineConfig {
+            title: "schedule".to_string(),
+            target_fps: 0,
+            ..Default::default()
+        });
+        // 上下文构造与调度注册分两步：单独构造 ctx 以注册系统。
+        let mut ctx = make_context(&engine.config);
+        let counter = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        {
+            let counter = std::rc::Rc::clone(&counter);
+            ctx.schedule.add_system(
+                mir_ecs::SystemStage::Update,
+                move |_world: &mut mir_ecs::World, _dt: f32| {
+                    counter.set(counter.get() + 1);
+                    Ok(())
+                },
+            );
+        }
+        let mut app = CountingApp {
+            updates: 0,
+            renders: 0,
+            started: false,
+            exited: false,
+        };
+        let target = frame_target(&engine.config);
+        for _ in 0..3 {
+            tick(&mut ctx, &mut app, Instant::now(), target);
+        }
+        assert_eq!(counter.get(), 3, "Update 系统每帧执行一次");
+
+        // 系统通过 ExitRequested 资源反写退出，主循环应传递到渲染层标志。
+        ctx.world
+            .get_resource_mut::<mir_ecs::ExitRequested>()
+            .unwrap()
+            .0 = true;
+        tick(&mut ctx, &mut app, Instant::now(), target);
+        assert!(ctx.renderer.exit_requested);
     }
 }

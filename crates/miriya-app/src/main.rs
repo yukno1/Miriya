@@ -19,6 +19,7 @@ use miriya_engine::scene::{
 };
 
 mod debug_shapes;
+mod fps_demo;
 
 /// 演示物体使用的程序化几何（R-12）。
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +80,10 @@ struct Game {
     pass_time_frames: u32,
     /// 上一帧剔除后实际提交的实例数（R-13 剔除生效的可观测诊断）。
     last_submitted: usize,
+    /// M7：FPS 闭环演示（移动/射击/死亡/重开的 Rust 侧骨架）。
+    fps: fps_demo::FpsDemo,
+    /// HUD 文本节流：距离上次打印经过的秒数。
+    hud_print_timer: f32,
 }
 
 impl Game {
@@ -207,6 +212,8 @@ impl Game {
             pass_time_total: Vec::new(),
             pass_time_frames: 0,
             last_submitted: 0,
+            fps: fps_demo::FpsDemo::new(),
+            hud_print_timer: 0.0,
         }
     }
 
@@ -511,6 +518,9 @@ impl AppState for Game {
         if self.graph_dump {
             ctx.renderer.set_graph_dump(true);
         }
+        // M7：注册 FPS 闭环的语义动作（WASD 移动/鼠标视角/左键开火），并尝试恢复存档。
+        self.fps.register_actions(&mut ctx.mapping);
+        self.fps.load_slot();
     }
 
     fn on_update(&mut self, ctx: &mut EngineContext, dt: f32) {
@@ -590,6 +600,17 @@ impl AppState for Game {
                         Quat::from_rotation_z(elapsed * 0.6) * Quat::from_rotation_y(elapsed * 0.4);
                 })
                 .expect("更新圆环 Actor 变换失败");
+        }
+
+        // M7：推进 FPS 闭环（开火/受击/重开），并按节流打印最小 HUD 文本。
+        // 开火/受击/重开从语义动作迁移而来；移动仍复用上方既有相机控制。
+        let hud_update = self.fps.update(&ctx.input, dt);
+        self.hud_print_timer += dt;
+        if self.hud_print_timer >= 0.5
+            && let Some(line) = hud_update
+        {
+            println!("[HUD] {line}");
+            self.hud_print_timer = 0.0;
         }
 
         // Esc 或点击关闭按钮均通过 request_exit 退出
@@ -807,6 +828,8 @@ impl AppState for Game {
     }
 
     fn on_exit(&mut self, ctx: &mut EngineContext) {
+        // M7：退出时保存 FPS 闭环状态到单槽位存档。
+        self.fps.save_slot();
         println!(
             "游戏退出：共 {} 帧，平均 {:.1} FPS",
             ctx.stats.frames, ctx.stats.fps

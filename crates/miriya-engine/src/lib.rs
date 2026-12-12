@@ -7,6 +7,7 @@
 //! | `mir-core`  | 主循环、生命周期、配置   |
 //! | `mir-math`  | 数学库                   |
 //! | `mir-ecs`   | 实体组件系统             |
+//! | `mir-gameplay` | 游戏框架薄层           |
 //! | `mir-render`| 渲染后端抽象             |
 //! | `mir-input` | 输入状态管理             |
 //! | `mir-asset` | 资源加载与管理           |
@@ -20,6 +21,7 @@
 pub use mir_asset as asset;
 pub use mir_core as core;
 pub use mir_ecs as ecs;
+pub use mir_gameplay as gameplay;
 pub use mir_input as input;
 pub use mir_log as log;
 pub use mir_math as math;
