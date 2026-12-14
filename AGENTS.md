@@ -90,3 +90,10 @@ Workspace 成员由根 `Cargo.toml` 定义为 `crates/*`、`tools/*` 和 `tests`
 9. **坐标与资产**：运行时统一 cm、Z-up、左手系；坐标转换只在 `mir-math::interop` 与导入边界。资产用 UUID 引用，原生格式 `.miasset` / `.mimap` / `.mipak` 带版本头；缺失引用是构建错误。
 10. **clean-room**：只参考 UE 公开文档与可观察行为，禁止复制或翻译 `../UnrealEngine` 源码，禁止使用 Unreal/UE 商标命名产物。
 11. **流程**：Conventional Commits；PR 含测试、文档和性能基准（如涉及性能）。涉及公共 API、crate 边界、资产格式或坐标约定的改动先提 ADR/RFC；每个 PR 至少一名非作者评审。
+
+## Agent 工作区约定
+
+- Agent 专用 worktree 位于主仓库同级父目录 `../Miriya-agents`，固定在 `agents/work` 分支；启动 CodeBuddy、Claude Code 等 agent 时以其为 cwd，不切回主工作区改动。
+- Agent 只提交到 `agents/work`（Conventional Commits）；不得直接提交或推送 `main`，不得自行删除或重建 worktree，改动留给用户评审后合入。
+- 不设置 `CARGO_TARGET_DIR`，各 worktree 使用独立 `target/`；避免主工作区与 agent worktree 同时跑全量构建。
+- 单个共享 worktree 供各 agent 串行使用；需要并行时按 `oil-plan` 为每个 agent 各开同级 worktree。
