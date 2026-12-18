@@ -13,7 +13,7 @@
 | 图形后端 | **wgpu 首选，Vulkan 1.3（vulkanalia）保留为回退/显式后端**；不使用 ash / DX12 / OpenGL 原生 API |
 | 玩法脚本 | **C#（.NET 11）**；不使用蓝图，不使用 WASM 脚本 |
 | 物理 | **仅提供接口（`mir-physics`）**；不实现 Chaos/Rapier 等求解器，由外部后端注入 |
-| 编辑器 | **核心与 UI 框架解耦**（`mir-editor-core`）；GPUI 为候选，egui 可选 |
+| 编辑器 | **核心与 UI 框架解耦**（`mir-editor-core`）；统一使用 GPUI（`gpui-kit`） |
 | 迁移策略 | **不做 1:1 移植**；语义对齐，优先使用 Rust 语言特性（见 §1.3 / §4.2） |
 | 许可 | MIT OR Apache-2.0（拟定，见 §11.6） |
 | 文档状态 | 规划文档，随里程碑更新。标记：✅ 可用 · 🟡 原型 · ⬜ 规划 |
@@ -40,6 +40,8 @@
 >   RenderGraph 增加采样读语义；Vulkan 回退路径仍维持批次 A 功能水平。
 > - **2026-12-02（批次 G）**：GLB 经 cook 拆成 mesh/material/albedo 三份 `.miasset`，异步加载后接入演示；
 >   M5 批次 A–G 全部完成、v0.3 PBR Scene 达成。release 1080p 仍受本机权限阻断，CI 保持取消。
+> - **2026-12-18**：编辑器 UI 统一采用 **GPUI（`gpui-kit`）**，取消 egui 依赖与 `mir-editor-egui` 占位 crate；
+>   ADR-0009 状态改为 Accepted。
 >
 > 对应设计见 §1.3、§3.5、§4.2、§5.5–§5.7、§9.6、§9.9、§9.15。
 
@@ -80,7 +82,7 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 - **验收看质量而非形似**：类型安全、无数据竞争、错误可恢复、依赖方向可编译验证、API 符合 Rust 惯用法，
   而不是"每个 UE 文件都能找到对应 Rust 文件"。
 - **语言边界**：Rust 用于引擎、工具、编辑器核心与各子系统接口；C# 只负责玩法脚本（§9.13），
-  不侵入引擎实现；UI 框架（GPUI/egui）只是编辑器适配层。
+  不侵入引擎实现；编辑器 UI 统一采用 GPUI（`gpui-kit`），仅作为编辑器适配层。
 - **稳定优先**：只使用稳定版 Rust 特性；不为"炫技"引入 nightly-only 能力（fuzzer/bench 等工具链除外）。
 
 ---
@@ -173,12 +175,12 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 3. **脚本**：**不使用蓝图，也不做任何可视化脚本/节点图系统**。游戏逻辑与创作代码使用 **C#（.NET 11）**，
    引擎侧通过版本化 C ABI 与生成绑定对接；Rust 负责引擎与性能敏感路径。
 4. **C# 的边界**（本计划的默认解释）：C# 用于**游戏逻辑与编辑器中的游戏代码编辑**；编辑器外壳是
-   Rust + **可插拔 UI 后端**（见 §5.7 / §9.15），不绑定 egui 或 GPUI。若要求编辑器 UI 也用 C#，需另立方案。
+   Rust + **GPUI 编辑器 UI**（`gpui-kit`，见 §5.7 / §9.15），核心逻辑不依赖 UI 框架。若要求编辑器 UI 也用 C#，需另立方案。
 5. **物理**：不实现任何物理引擎（Chaos/Rapier/PhysX 等都不做）。`mir-physics` 只提供 `PhysicsBackend`
    接口、固定步调度、句柄/查询/调试绘制契约；刚体、碰撞、约束、角色控制器与求解器由外部自研后端提供，
    Miriya 仓库内不含求解器代码。
-6. **编辑器分层**：`mir-editor-core` 不得依赖 egui、GPUI、winit、Vulkan 等 UI/图形/窗口类型；
-   UI 后端可插拔（GPUI 候选、egui 备选、headless 用于测试）。换 UI 框架不需要改编辑器核心逻辑。
+6. **编辑器分层**：`mir-editor-core` 不得依赖 GPUI、winit、Vulkan 等 UI/图形/窗口类型；
+   编辑器 UI 统一采用 GPUI（`gpui-kit`），仅编辑器二进制链接；核心保持 headless 可测且与 UI 无关。
 7. **不做 1:1 移植**：不要求类/文件/头文件/布局/ABI 与 UE 对齐；公共 API 优先 Rust 惯用法与类型安全，
    允许与 UE 命名不同（见 §1.3、§4.2）。
 
@@ -201,7 +203,7 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 | Chaos / 物理引擎 | 大规模自研 | **不实现**；`mir-physics` 只提供 `PhysicsBackend` 接口，外部后端注入 | 引擎不背求解器维护成本，用户可用自研后端；代价是后端契约、集成与性能由外部负责 |
 | Lumen / Nanite | 持续多年研发 | Clustered Forward+、CSM/IBL/SSAO；GI/虚拟几何列为研究 | 先保证稳定可玩；不承诺实时全局光照 |
 | 图形 API / RHI | 多后端（DX12/Vulkan/Metal） | **wgpu 首选 + Vulkan 1.3（vulkanalia）回退**；Slang→SPIR-V 两后端共用 | 一个公共 API 面覆盖更广驱动；代价是同时维护两套后端实现与更长的编译时间 |
-| Slate / UMG | 464 + 314 文件 | 运行时自研保留式 UI（`mir-ui`）；编辑器核心 `mir-editor-core` 与 UI 框架解耦（GPUI 候选 / egui 可选） | 运行时与工具分离、UI 可替换；代价是需维护 UI 适配层与视口合成方案 |
+| Slate / UMG | 464 + 314 文件 | 运行时自研保留式 UI（`mir-ui`）；编辑器核心 `mir-editor-core` 与 UI 框架解耦，编辑器 UI 采用 GPUI（`gpui-kit`） | 运行时与工具分离；代价是需维护 UI 适配层与视口合成方案 |
 | `.uasset` / IoStore / Pak | 复杂二进制 | 自有 `.miasset` / `.mipak`，mmap + 压缩块 | 简单、可版本化、可 fuzz；代价是迁移需导入器 |
 | UBT / UHT / AutomationTool | C# 工具链 | cargo + xtask + 过程宏 + `miriya-cli` | 与 Rust 生态一致；代价是构建缓存/增量需自建 |
 | `.ini` 配置 | 大量层级配置 | TOML + 强类型 `Config` 结构 | 可校验、可补全；代价是文档需重写 |
@@ -220,7 +222,7 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 - 序列化/配置：`serde`、`toml`、`postcard`
 - 反射/对象：`slotmap`、自研 `mir-reflect` 过程宏
 - C# 宿主：`.NET 11`、`netcorehost` / `hostfxr-sys`（托管）、C# 绑定生成（`mir-bindgen`）
-- 编辑器：`mir-editor-core`（无 UI 依赖）；UI 后端为可选项——`gpui`（候选）/ `egui`（备选），仅链接进编辑器二进制
+- 编辑器：`mir-editor-core`（无 UI 依赖）；编辑器 UI 采用 GPUI（`gpui-kit`），经 `miriya-editor` 的 `gpui` feature 仅链接进编辑器二进制
 - 异步/并行：`rayon`（CPU 作业）、`crossbeam-channel`（线程通信）
 - 诊断：`tracing`（与 `mir-log` 桥接）、`tracy`（可选）、`criterion`、`cargo-fuzz`、`spirv-val`（CI）
 
@@ -234,14 +236,14 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 | 所有权/借用/RAII | 资源、锁、句柄与 GPU 对象的生命周期；Drop 释放 | `UObject` GC、裸指针所有权、手工 `new/delete` |
 | newtype | `Meters`/`Centimeters`、`Entity`/`AssetId`/`BodyId` 世代句柄 | `typedef` + 宏、同型交错传参 |
 | `enum` + `match` | 状态机、事件、错误、后端选择、UI 命令 | 虚函数分派、`bool` 标志堆、`switch` |
-| trait + 泛型（静态分发优先） | 物理/渲染/编辑器 UI 后端；策略可单态化 | 纯虚基类、运行期继承 |
+| trait + 泛型（静态分发优先） | 物理/渲染后端与编辑器 UI 契约；策略可单态化 | 纯虚基类、运行期继承 |
 | `dyn Trait`（边界使用） | 跨 crate 插件、运行时后端切换、反射访问 | 手工 vtable、对象切片 |
 | `Result` + `thiserror` / `Option` | 可恢复错误、缺失资源、查询失败 | 异常控制流、`bool` + out 参数、`nullptr` |
 | 迭代器/闭包 | 资产、渲染提取、ECS 遍历；零成本链式处理 | 下标循环 + 函数指针 |
 | derive/属性宏 | `Reflect`、`Component`、`Config`、C# 绑定生成 | UHT 生成 `.generated.h` |
 | 泛型 + `const` 泛型 | 数学、固定数组、管线布局、纹理格式 | 模板/宏拼接 |
 | 生命周期 + `Cow`/`AsRef`/`Into` | 零拷贝资产路径、配置、跨边界的字符串视图 | `const&` + 拷贝、`char*` |
-| feature flag + `#[cfg]` | Windows/Linux、UI 后端、格式与调试功能裁剪 | `#ifdef` 平台宏 |
+| feature flag + `#[cfg]` | Windows/Linux、编辑器 UI（`gpui`）、格式与调试功能裁剪 | `#ifdef` 平台宏 |
 | `rayon` + 通道 | CPU 作业池、资产导入、并行提取 | 自建线程池 + 全局锁 |
 | 类型状态/私有构造 | 资源初始化状态、RenderPass 录制阶段 | `bInitialized` 标志位 |
 | `#[non_exhaustive]` / sealed trait | 公共 API 演进与扩展点约束 | 头文件 ABI、友元/宏开关 |
@@ -265,7 +267,7 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 应用层   miriya-app · 游戏项目 · miriya-editor
 门面     miriya-engine（re-export 运行时子系统）
 工具层   miriya-cli · mir-build · mir-pak · mir-bindgen
-编辑器   mir-editor-core · mir-editor-ui · mir-editor-gpui / mir-editor-egui（仅编辑器二进制）
+编辑器   mir-editor-core · mir-editor-ui · mir-editor-gpui（仅编辑器二进制）
 运行时   mir-render · mir-scene · mir-physics（仅接口） · mir-animation · mir-audio · mir-ui · mir-gameplay · mir-script · mir-net
 数据层   mir-asset · mir-serialize · mir-shader · mir-uasset
 平台层   mir-window · mir-input · mir-platform
@@ -286,7 +288,7 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
 7. C# 与引擎的边界只有**版本化 C ABI**：Rust 不直接依赖 .NET 内部结构，C# 不持有裸 Rust 指针。
 8. **物理只留接口**：`mir-physics` 不包含求解器、刚体/碰撞算法或角色控制器；外部后端以独立 crate/插件注入，
    运行时 crate 不得依赖任何具体物理引擎。
-9. **编辑器分层**：`mir-editor-core` 不依赖 UI 框架、窗口库或 Vulkan；UI 适配层（GPUI/egui/headless）
+9. **编辑器分层**：`mir-editor-core` 不依赖 UI 框架、窗口库或 Vulkan；UI 适配层（GPUI）与 headless 测试宿主
    只链接进 `miriya-editor`，游戏运行时与 facade 不得依赖编辑器或 UI 框架。
 10. **Rust 惯用法优先**：公共 API 与内部设计使用所有权/借用、newtype、`enum`、trait/泛型、`Result`、
     迭代器等 Rust 特性；不模拟 C++ 继承/虚表/`UObject` 布局（见 §4.2）。
@@ -326,7 +328,7 @@ run():
 
 - `Plugin` trait：`register(engine)`，向 `Schedule`/`RenderGraph`/资产类型注册系统与资源；卸载按逆序。
 - 一等 crate 即插件（feature flag 可裁剪编译），第三方以独立 Rust crate 或 **C# 程序集**接入（不使用 WASM）。
-- 项目清单 `Miriya.toml`：项目名、启动关卡、渲染配置（`backend = "auto" | "wgpu" | "vulkan"`）、物理后端、编辑器 UI 后端、
+- 项目清单 `Miriya.toml`：项目名、启动关卡、渲染配置（`backend = "auto" | "wgpu" | "vulkan"`）、物理后端、
   音频配置、插件列表、C# 程序集（`[scripting]`）、资产目录。
 
 ### 5.5 Windows 当前实现 / Linux 接口保留
@@ -359,25 +361,24 @@ run():
 ### 5.7 编辑器与 UI 框架解耦
 
 ```text
-miriya-editor（组合根，选择 UI 后端）
-├── mir-editor-gpui / mir-editor-egui   # UI 适配层，只做事件/呈现/合成
+miriya-editor（组合根，GPUI 编辑器 UI）
+├── mir-editor-gpui                     # GPUI 适配层（gpui-kit），只做事件/呈现/合成
 ├── mir-editor-ui                       # UI 宿主契约与视口协议
 └── mir-editor-core                     # 文档/命令/Inspector/视口/PIE（UI 无关）
     └── miriya-engine                   # 运行时与渲染（wgpu / Vulkan）
 ```
 
 - `mir-editor-core`：UI 无关的纯状态机——文档/关卡、选择、命令与撤销、Inspector 模型、视口相机/Gizmo 数学、
-  PIE 会话、资产浏览器模型；只依赖引擎运行时与数学/反射，不依赖 winit/Vulkan/egui/GPUI。
-- `mir-editor-ui`：UI 宿主契约（事件翻译、命令/面板映射、视口目标）；`mir-editor-gpui` 与
-  `mir-editor-egui` 为可选实现；`miriya-editor` 是组合根，按 feature 选择后端。
+  PIE 会话、资产浏览器模型；只依赖引擎运行时与数学/反射，不依赖 winit/Vulkan/GPUI。
+- `mir-editor-ui`：UI 宿主契约（事件翻译、命令/面板映射、视口目标）；`mir-editor-gpui` 是 GPUI 实现；
+  `miriya-editor` 是组合根，通过 `gpui` feature 链接 `mir-editor-gpui` 与 `gpui-kit`。
 - 视口渲染仍由 `mir-render` 执行（默认 wgpu，可显式切 Vulkan）；编辑器 UI 只消费渲染结果
   （引擎自有 surface 或离屏纹理合成）。
-- 事件循环由 UI 宿主实现（GPUI 自带；egui 由 winit 等适配层驱动）；PIE 是核心驱动的子会话，
+- 事件循环由 UI 宿主实现（GPUI 自带）；PIE 是核心驱动的子会话，
   编辑器 UI 依赖不会进入游戏运行时。
 - 若 GPUI 自带 GPU 渲染器，它只负责编辑器 chrome，不改变游戏/视口的渲染后端；若无法共享纹理或事件循环，
-  优先实现离屏合成/子表面适配；若要求编辑器 chrome 也走同一 GPU API，则实现对应后端适配或改用
-  自绘 UI，仍不可行时回退 egui（ADR-0009 记录结论）。
-- M12 先做 GPUI 与 egui 的 spike，再由 ADR-0009 选定默认后端；无论选哪个，`mir-editor-core` 必须通过 headless 测试。
+  优先实现离屏合成/子表面适配；若要求编辑器 chrome 也走同一 GPU API，则实现对应后端适配。
+- 编辑器 UI 统一使用 GPUI（`gpui-kit`，ADR-0009 Accepted）；`mir-editor-core` 必须通过 headless 测试。
 
 ---
 
@@ -400,7 +401,7 @@ Miriya/
 │   ├── miriya-app/             # 示例（现有，bin = miriya）
 │   ├── miriya-editor/          # 编辑器组合根（占位，M12）
 │   ├── mir-{core,math,ecs,input,asset,render,window,scene,log}/   # 9 个现有引擎子 crate
-│   ├── mir-editor-{core,ui,gpui,egui}/                            # 编辑器分层（占位）
+│   ├── mir-editor-{core,ui,gpui}/                                 # 编辑器分层（占位）
 │   └── mir-{tasks,utils,reflect,object,serialize,shader,platform,
 │            physics,audio,animation,ui,gameplay,net,cinematic,nav,
 │            vfx,pak,image,uasset,script,terrain}/                 # 其余规划 crate（占位）
@@ -427,8 +428,7 @@ Miriya/
 │   ├── miriya-editor/          # 编辑器组合根（M12）
 │   ├── mir-editor-core/        # UI 无关编辑器模型/命令/视口/PIE
 │   ├── mir-editor-ui/          # UI 宿主契约与视口协议
-│   ├── mir-editor-gpui/        # GPUI 适配后端（候选）
-│   ├── mir-editor-egui/        # egui 适配后端（备选）
+│   ├── mir-editor-gpui/        # GPUI 适配后端（gpui-kit）
 │   ├── mir-core/               # 循环、配置、插件、时间
 │   ├── mir-tasks/              # CPU 作业池、帧同步
 │   ├── mir-utils/              # 基础工具（路径、哈希、容器适配）
@@ -493,7 +493,7 @@ Miriya/
 | `mir-serialize` | 版本化快照头（magic/version/schema hash）+ postcard 编解码与可诊断错误 | ✅ 可用 | M13 打包清单复用版本化头 |
 | `mir-log` | 全局 logger、五级宏、控制台输出、含单元测试，纯 std | ✅ 可用 | `tracing` 桥接、文件/异步 writer（M1） |
 | `mir-physics` | `PhysicsBackend` 契约、世代句柄、`FixedStep`、`PhysicsRuntime` 固定步/句柄表/查询转发/owner 枚举、显式坐标 interop、`NullPhysicsBackend`、可复用契约测试、criterion 开销基准、外部后端接入指南与 tests 活示例；无求解器 | ✅ 可用 | v0.4 外部自研后端接入；求解器仍由外部提供 |
-| `mir-editor-core` | UI 无关的文档/选择/类型化命令与撤销栈/Inspector 字段描述/视口数学/PIE 状态机，headless 测试 | 🟡 契约 | 完整编辑器核心与 UI 后端 spike（M12） |
+| `mir-editor-core` | UI 无关的文档/选择/类型化命令与撤销栈/Inspector 字段描述/视口数学/PIE 状态机，headless 测试 | 🟡 契约 | 完整编辑器核心与 GPUI 编辑器 UI（M12） |
 
 > 现状细节与已知问题见 §14。除上表 15 个已有内容的子 crate 外，其余 crate 目前均为空壳（仅含模块文档）；
 > 仓库不包含任何物理求解器实现。
@@ -522,7 +522,7 @@ Miriya/
 | `PhysicsCore` / Chaos | `mir-physics`（仅接口） | P0 | M6 | **不实现**；外部自研后端注入，接口契约见 §9.9 |
 | `AudioMixer` / 音频设备 | `mir-audio` | P0 | M9 | 近似替代（cpal + 自研混音） |
 | `AnimationCore` / `AnimGraphRuntime` | `mir-animation` | P0 | M10 | 行为对齐（图/混合/根运动） |
-| `Slate` / `SlateCore` / `UMG` | `mir-ui` + `mir-editor-core` + UI 后端 | P1 | M11–M12 | 替代（不做 Slate；编辑器支持 GPUI/egui 适配） |
+| `Slate` / `SlateCore` / `UMG` | `mir-ui` + `mir-editor-core` + GPUI 适配 | P1 | M11–M12 | 替代（不做 Slate；编辑器 UI 统一使用 GPUI） |
 | `GameplayTags` / `GameplayTasks` / `DeveloperSettings` | `mir-gameplay` / `mir-core` | P1 | M7 | 行为对齐（精简） |
 | `Projects` / `BuildSettings` | `mir-core`（配置） + `Miriya.toml` | P0 | M1 | 替代（TOML） |
 | `Json` / `XmlParser` / `Cbor` | serde 生态 | P0 | M4 | 替代 |
@@ -535,7 +535,7 @@ Miriya/
 | `UnrealBuildTool` / `UnrealHeaderTool` | cargo + xtask + `mir-reflect` 宏 | P0 | M0 | 替代 |
 | `UnrealPak` / IoStore | `mir-pak` / `miriya-cli` | P0 | M13 | 替代 |
 | `UnrealInsights` / `TraceLog` | `tracing` + tracy 可选 | P1 | M1 | 替代 |
-| `UnrealEd`（1,541） | `mir-editor-core` / `miriya-editor` | P1 | M12 | 精简替代（不做全功能；UI 框架可插拔） |
+| `UnrealEd`（1,541） | `mir-editor-core` / `miriya-editor` | P1 | M12 | 精简替代（不做全功能；编辑器 UI 使用 GPUI） |
 | `AutomationTool` / `AutomationTest` | cargo test + 自建 golden | P1 | M1 | 替代 |
 | `ThirdParty`（595.5 MB） | 按需引入 Rust crate | P0 | 持续 | 不整体移植 |
 
@@ -571,7 +571,7 @@ Miriya/
 | **M9** | 音频 | cpal 输出、混音器、解码、空间化、总线/效果 | 无爆音、设备切换稳定、offline 渲染测试 | 6 |
 | **M10** | 动画 | GPU 蒙皮、片段采样、混合树/状态机、根运动、IK 基础 | 50 角色 × 30 骨骼 60fps | 12 |
 | **M11** | 运行时 UI | 控件树、布局、输入路由、SDF 字体、UI pass、主题 | HUD/菜单/设置/暂停；UI ≤ 1 ms | 8 |
-| **M12** | 编辑器 | `mir-editor-core`（文档/命令/撤销/Inspector/视口/Gizmo/PIE）+ UI 后端 spike（GPUI 候选、egui 备选）+ 视口合成 + C# 脚本构建 | 核心 headless 测试全绿；选定 UI 后端可编辑/保存/PIE；视口由 vulkanalia 渲染 | 28 |
+| **M12** | 编辑器 | `mir-editor-core`（文档/命令/撤销/Inspector/视口/Gizmo/PIE）+ GPUI（`gpui-kit`）编辑器 UI + 视口合成 + C# 脚本构建 | 核心 headless 测试全绿；GPUI 编辑器可编辑/保存/PIE；视口由 vulkanalia 渲染 | 28 |
 | **M13** | 打包与工具链（Windows） | `miriya new/run/build/cook/pack`、`.mipak`、自包含 .NET 运行时、shader 预编译 | v0.6「独立 exe + 资产包」；干净机器可运行；Linux 接口 check 通过 | 10 |
 
 ### 8.3 垂直切片（每个都是可演示版本）
@@ -764,7 +764,7 @@ Miriya/
 
 - 保留式控件树（Panel/Text/Button/Image/Scroll）+ 简化 Flex/Grid 布局 + 输入路由 + 焦点/导航。
 - 渲染：独立 UI pass，SDF 字体图集，9-slice；主题与 DPI 缩放。
-- 编辑器 UI 与运行时 UI 完全解耦；编辑器后端可插拔（GPUI/egui），见 §9.15。
+- 编辑器 UI 与运行时 UI 完全解耦；编辑器 UI 统一使用 GPUI（`gpui-kit`），见 §9.15。
 - 验收：HUD、菜单、设置、暂停；1080p UI ≤ 1 ms；手柄可导航。
 
 ### 9.15 `mir-editor-core` / `mir-editor-ui` / `miriya-editor`：编辑器
@@ -772,16 +772,16 @@ Miriya/
 - **分层**：`mir-editor-core` 是与 UI 框架无关的状态机——文档/关卡、选择、命令栈、Inspector 模型、
   视口相机/Gizmo 数学、拾取、PIE 会话、资产浏览器模型；不依赖 UI 框架、窗口库或 Vulkan。
 - **Rust 优先**：编辑命令/选择集用类型化 `enum` 与结构体表达，不复制 UE 的 `UObject` 命令对象/继承体系。
-- **UI 契约**：`mir-editor-ui` 定义 UI 宿主接口、事件映射与视口目标；`mir-editor-gpui`（候选）、
-  `mir-editor-egui`（备选）实现该契约；`miriya-editor` 是组合根，按 feature flag 选择后端。
+- **UI 契约**：`mir-editor-ui` 定义 UI 宿主接口、事件映射与视口目标；`mir-editor-gpui`（基于 `gpui-kit`）
+  实现该契约；`miriya-editor` 是组合根，通过 `gpui` feature 链接后端。
 - **视口**：`mir-render` 渲染到引擎自有 surface 或离屏纹理，UI 后端负责合成/呈现；编辑器核心不接触 GPU。
-- **事件循环**：由 UI 宿主实现（GPUI 自带；egui 由 winit 适配层驱动）；PIE 是核心驱动的子会话；
+- **事件循环**：由 UI 宿主实现（GPUI 自带）；PIE 是核心驱动的子会话；
   编辑器 UI 依赖不进入运行时。
 - **headless**：核心测试不启动 UI；UI 后端只做冒烟测试。
-- **ADR-0009**：M12 spike 后决定默认后端，评估 GPUI 的事件循环/纹理共享/许可证与稳定性；不可行则用 egui
-  或自研最简宿主。切换后端不得改动核心逻辑。
+- **ADR-0009**：Editor UI 统一采用 GPUI（`gpui-kit`，状态 Accepted）；GPU 渲染器只负责编辑器 chrome，
+  不改变游戏/视口渲染后端。核心逻辑不依赖 UI 框架。
 - **不做**：Sequencer/Niagara、蓝图编辑器、内置 C# 代码编辑器（C# 用外部 IDE，见 §9.13）。
-- 验收：核心 headless 测试全绿；选定 UI 后端可编辑/保存/PIE，视口由 `mir-render`（默认 wgpu）渲染。
+- 验收：核心 headless 测试全绿；GPUI 编辑器可编辑/保存/PIE，视口由 `mir-render`（默认 wgpu）渲染。
 
 ### 9.16 `miriya-cli` / `mir-build` / `mir-pak`：工具链
 
@@ -889,7 +889,7 @@ Miriya/
 | 集成 | 场景存取、资产管线、输入映射、物理接口契约（mock 后端） | `cargo test --workspace` |
 | 物理契约 | `PhysicsBackend` 全接口、生命周期、查询/事件、坐标转换 | mock 后端 + 外部后端可复用套件 |
 | 编辑器核心 | 文档/命令/撤销/Inspector/PIE（无 UI 依赖） | `cargo test`（headless） |
-| UI 后端 | GPUI/egui 冒烟、视口合成、事件映射 | 编辑器集成测试（可选） |
+| UI 后端 | GPUI 冒烟、视口合成、事件映射 | 编辑器集成测试（可选） |
 | 无头 GPU | 离屏 Vulkan 渲染 + 像素比对（容差） | 离屏 Vulkan；CI 无 GPU 时用 lavapipe 测试适配器（非发布平台） |
 | Golden | 关卡/资产/渲染输出基准 | 自建 + `insta` 可选 |
 | Fuzz | `.miasset/.mimap/.mipak`、导入器 | `cargo-fuzz` |
@@ -924,7 +924,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 - 帧统计：CPU/GPU 时间、draw call、实例数、内存、资产驻留；编辑器面板与 CLI `--stats` 共用。
 - Vulkan：validation layer、timestamp queries、debug marker；`tracy`/`puffin` 作为可选 feature。
 - 物理：后端上报步进/查询耗时与调试形状；引擎只统计接口开销。
-- 编辑器：`mir-editor-core` 的帧耗时与命令耗时计入统计；UI 后端各自上报。
+- 编辑器：`mir-editor-core` 的帧耗时与命令耗时计入统计；GPUI 编辑器 UI 上报渲染与交互开销。
 - C# 诊断：托管异常栈映射到 C# 源码；脚本耗时与调用次数计入帧统计。
 - 崩溃：发布版捕获 panic hook + minidump（后续）与 C# 未处理异常，日志落盘；不允许静默退出。
 
@@ -932,7 +932,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 
 - 代码拟采用 **MIT OR Apache-2.0** 双许可；依赖通过 `cargo-deny` 审核（禁 GPL/未知许可）。
 - .NET 运行时与 NuGet 依赖单独审核（与 MIT/Apache 兼容、版本锁定、生成 SBOM）；C# 用户程序集归用户所有。
-- 编辑器 UI 框架（GPUI/egui）的许可证、传递依赖与 API 稳定性在 ADR-0009 中评审；任何 UI 框架都不得进入运行时依赖。
+- 编辑器 UI 框架（GPUI / `gpui-kit`）的许可证、传递依赖与 API 稳定性在 ADR-0009 中评审；任何 UI 框架都不得进入运行时依赖。
 - **clean-room 声明**：Miriya 不复制、不翻译 UE 源代码；不将 UE 头文件/实现细节作为设计输入；
   仅依据公开文档、API 参考与可观察行为。任何从 UE 源码「移植」的 PR 一律拒绝。
 - UE EULA 对源码使用、衍生作品与资产有严格限制；`mir-uasset` 等接触 UE 专有格式的功能
@@ -942,7 +942,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 
 ### 11.7 文档与决策
 
-- `docs/book/` 用 mdbook：快速开始、概念（Actor/资产/渲染/C# 脚本）、物理后端接入、编辑器 UI 后端、迁移指南、贡献指南。
+- `docs/book/` 用 mdbook：快速开始、概念（Actor/资产/渲染/C# 脚本）、物理后端接入、GPUI 编辑器 UI、迁移指南、贡献指南。
   当前物理后端接入指南先落在 `docs/physics-backend-integration.md`，待 mdbook 基建建立后迁入。
 - `docs/adr/NNNN-*.md` 记录架构决策（模板：背景/决策/替代方案/后果）。
 - `docs/rfcs/` 承载大特性提案；跨 crate 或影响公共 API 的改动必须先有 ADR/RFC。
@@ -969,7 +969,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 | 资产格式与迁移成本 | 中 | 中 | 自有格式早期定型；导入器优先 glTF；fuzz + 版本迁移工具 |
 | ECS/反射性能不达预期 | 中 | 中 | hecs + 基准门禁；反射宏按需生成；保留替换路径 |
 | 外部物理后端的契约/集成/确定性 | 中 | 高 | 明确 trait 契约与可复用契约测试；`NullPhysicsBackend` 兜底 CI；坐标/生命周期/序列化文档化；物理性能由后端负责 |
-| 编辑器 UI 框架选型（GPUI/egui）与事件循环/纹理共享 | 中 | 高 | `mir-editor-core` 零 UI 依赖；M12 先 spike；离屏纹理/子表面适配，必要时回退 egui；ADR-0009 记录许可证与 API 稳定性 |
+| 编辑器 UI（GPUI / `gpui-kit`）与事件循环/纹理共享 | 中 | 高 | `mir-editor-core` 零 UI 依赖；M12 实现离屏纹理/子表面适配；ADR-0009 记录许可证与 API 稳定性 |
 | 编辑器工作量被低估 | 高 | 高 | 核心/UI 解耦、功能裁剪；先做搭关卡必需工具；其余后置 |
 | 长期维护与人员流失 | 高 | 高 | 文档/ADR/测试齐全；小依赖面；每子系统有 owner 与入门任务 |
 | 法律与 EULA 风险 | 中 | 高 | clean-room 流程；UE 资产功能法律评审；不使用其商标与内容 |
@@ -994,8 +994,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 - [ ] 资产导入（glTF/PNG/KTX2/WAV/OGG）与热重载可用；cook + `.mipak` + C# 程序集 + 独立可执行文件可用。
 - [x] 物理：`PhysicsBackend` 接口、固定步调度、mock 后端契约测试通过；外部自研后端可按
       `docs/physics-backend-integration.md` 接入；引擎与仓库内**不含**物理求解器/角色控制器实现。
-- [ ] 编辑器：`mir-editor-core` 的 headless 测试通过；选定 UI 后端（GPUI 或 egui）可编辑/保存/PIE；
-      切换 UI 后端不需要修改核心逻辑。
+- [ ] 编辑器：`mir-editor-core` 的 headless 测试通过；GPUI（`gpui-kit`）编辑器可编辑/保存/PIE；
+      核心逻辑不依赖 UI 框架。
 - [ ] 文档：快速开始 30 分钟内跑通示例；Rust 与 C# API 文档无缺失的公共项。
 
 **质量**
@@ -1125,8 +1125,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 8. 当前没有物理求解器（这是新约束）：`mir-physics` 已提供契约、`PhysicsRuntime` 固定步/句柄表/查询转发、
    显式坐标 interop、`NullPhysicsBackend`、调试形状提交与 criterion 开销基准；M6 批次 D 已给出外部后端
    接入指南（`docs/physics-backend-integration.md`）与 tests 活示例，求解器仍须由外部自研后端提供。
-9. 编辑器 UI 后端尚未选定：`mir-editor-core` 已有 UI 无关契约骨架（headless 测试通过），
-   `mir-editor-ui`/`mir-editor-gpui`/`mir-editor-egui` 仍为空壳；GPUI/egui 需在 M12 前完成 spike 与 ADR-0009。
+9. 编辑器 UI 统一采用 GPUI（`gpui-kit`），ADR-0009 已 Accepted；`mir-editor-core` 已有 UI 无关契约骨架
+   （headless 测试通过），`mir-editor-ui`/`mir-editor-gpui` 仍为空壳，待 M12 落地。
 10. Vulkan builder 只保存切片指针，临时数组在 release 下可能失效；本次已修复一处，后续 unsafe 审查需持续检查
     同类模式，并把 release + 校验层运行纳入重要渲染改动的验收。
 11. Vulkan 回退路径仍有 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396` 校验错误（纹理上传时
@@ -1271,8 +1271,7 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - .NET 11：<https://dotnet.microsoft.com/> · hostfxr 托管：<https://learn.microsoft.com/dotnet/core/tutorials/netcore-hosting>
 - winit：<https://github.com/rust-windowing/winit> · glam：<https://github.com/bitshifter/glam-rs>
 - hecs：<https://github.com/Ralith/hecs> · glTF 2.0：<https://www.khronos.org/gltf/>
-- GPUI（编辑器 UI 候选）：<https://github.com/zed-industries/zed/tree/main/crates/gpui>
-- egui（编辑器 UI 备选）：<https://github.com/emilk/egui>
+- GPUI（编辑器 UI）：<https://github.com/zed-industries/zed/tree/main/crates/gpui>；`gpui-kit`：<https://github.com/longbridge/gpui-kit>
 - KTX2：<https://www.khronos.org/ktx/> · cpal：<https://github.com/RustAudio/cpal>
 - symphonia：<https://github.com/pdeljanov/Symphonia> · tracing：<https://tokio.rs/tokio/topics/tracing>
 - 物理后端：Miriya 只提供 `PhysicsBackend` 契约（见 §9.9）；具体求解器由用户自研，不在本仓库。
@@ -1290,8 +1289,8 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 | SPIR-V | Vulkan 生态的着色器中间格式；Miriya 由 Slang 经 `slangc` 编译后供两后端共用 |
 | C# / .NET 11 | 唯一的玩法脚本语言与运行时；通过 hostfxr 在引擎进程内托管 |
 | PhysicsBackend | 外部物理后端契约；Miriya 只提供接口、调度与契约测试，不含求解器 |
-| mir-editor-core / UI 后端 | 编辑器核心（UI 无关）与可插拔 UI 适配层（GPUI/egui），后者不进入运行时 |
-| GPUI / egui | 编辑器 UI 的候选/备选框架；由 ADR-0009 定选，核心逻辑不依赖它们 |
+| mir-editor-core / UI 后端 | 编辑器核心（UI 无关）与 GPUI 适配层（`gpui-kit`），后者不进入运行时 |
+| GPUI / gpui-kit | 编辑器 UI 框架与集成包；ADR-0009 已确定采用，核心逻辑不依赖它 |
 | hostfxr / ALC | .NET 宿主入口与可卸载程序集加载上下文（AssemblyLoadContext） |
 | 蓝图 / Blueprint | UE 的可视化脚本系统；Miriya 明确不实现，脚本统一用 C# |
 | UHT | Unreal Header Tool，UE 的反射代码生成器（Miriya 用 derive 宏） |

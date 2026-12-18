@@ -1,9 +1,9 @@
 //! Miriya 编辑器核心：与 UI 框架无关的状态机。
 //!
 //! 只管理关卡文档、选择、命令/撤销、Inspector 描述、视口数学与 PIE 会话；
-//! **不依赖** winit、Vulkan、egui 或 GPUI（README §3.5 / §5.7 / §9.15）。
+//! **不依赖** winit、Vulkan 或 GPUI（README §3.5 / §5.7 / §9.15）。
 //! UI 宿主把事件翻译成 [`Command`] 交给 [`EditorCore::apply`]，并读取核心状态呈现；
-//! 切换 UI 后端无需修改本 crate。
+//! UI 后端变更无需修改本 crate。
 //!
 //! ```
 //! use mir_editor_core::{EditorCore, LevelDocument, ObjectId, SceneObject, Command};

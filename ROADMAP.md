@@ -49,7 +49,7 @@ M7 交付要点：ECS 分阶段 `Schedule`（固定步/100 ms 截断/统一退�
 | M9 | 音频 | ⬜ | 6 | cpal 输出、混音器、解码、空间化、总线/效果 | 无爆音、设备切换稳定、offline 渲染测试 | 计划待编制 |
 | M10 | 动画 | ⬜ | 12 | GPU 蒙皮、片段采样、混合树/状态机、根运动、IK 基础 | 50 角色 × 30 骨骼 60fps | 计划待编制 |
 | M11 | 运行时 UI | ⬜ | 8 | 控件树、布局、输入路由、SDF 字体、UI pass、主题 | HUD/菜单/设置/暂停；UI ≤ 1 ms | 计划待编制 |
-| M12 | 编辑器 | ⬜ | 28 | `mir-editor-core`（文档/命令/撤销/Inspector/视口/Gizmo/PIE）+ UI 后端 spike（GPUI 候选、egui 备选）+ 视口合成 + C# 脚本构建 | 核心 headless 测试全绿；选定 UI 后端可编辑/保存/PIE；视口由 vulkanalia 渲染 | 计划待编制；ADR-0009 |
+| M12 | 编辑器 | ⬜ | 28 | `mir-editor-core`（文档/命令/撤销/Inspector/视口/Gizmo/PIE）+ GPUI（`gpui-kit`）编辑器 UI + 视口合成 + C# 脚本构建 | 核心 headless 测试全绿；GPUI 编辑器可编辑/保存/PIE；视口由 vulkanalia 渲染 | 计划待编制；ADR-0009 |
 | M13 | 打包与工具链（Windows） | ⬜ | 10 | `miriya new/run/build/cook/pack`、`.mipak`、自包含 .NET 运行时、shader 预编译 | v0.6「独立 exe + 资产包」；干净机器可运行；Linux 接口 check 通过 | 计划待编制 |
 
 > 逐批明细、Gate 验证数据与已知偏差见各 `docs/plans/*.md`；M0–M6 的完成勾选见 `README.md:1221-1253`，M7 见 `README.md:1254-1257`。
@@ -116,7 +116,7 @@ M7 交付要点：ECS 分阶段 `Schedule`（固定步/100 ms 截断/统一退�
 2. **图形**：仅 wgpu 与 Vulkan 1.3 两套后端，禁止新增第三套原生后端或图形类型外泄。
 3. **脚本**：玩法逻辑只用 C#；渲染/音频线程禁止调用托管代码。
 4. **物理**：不实现物理求解器；外部后端经 `PhysicsPlugin` 注入。
-5. **编辑器**：`mir-editor-core` 不得依赖 egui/GPUI/winit/图形 API；运行时与门面不得依赖编辑器。
+5. **编辑器**：`mir-editor-core` 不得依赖 GPUI/winit/图形 API；编辑器 UI 统一采用 GPUI（`gpui-kit`），运行时与门面不得依赖编辑器。
 6. **依赖方向**：底层不依赖上层；`mir-render` 通过帧数据而非 ECS/Scene 解耦。
 7. **Rust 风格**：newtype/enum/trait/Result；库用 `thiserror`，CLI/应用用 `anyhow`；运行时不用 `panic!`/`unwrap` 做控制流。
 8. **unsafe**：集中在 FFI/Vulkan/音频/平台边界并写 `// SAFETY:`；其他 crate `#![forbid(unsafe_code)]`。
@@ -131,7 +131,7 @@ M7 交付要点：ECS 分阶段 `Schedule`（固定步/100 ms 截断/统一退�
 | 风险 | 应对要点 | 关联里程碑 |
 |---|---|---|
 | C#/.NET 互操作、GC 与热重载 | 版本化 C ABI、生成绑定、句柄世代校验、边界测试；热重载失败回退 PIE | M8、M12 |
-| 编辑器 UI 框架选型（GPUI/egui）与事件循环/纹理共享 | `mir-editor-core` 零 UI 依赖；M12 先 spike；必要时回退 egui；ADR-0009 记录许可证与 API 稳定性 | M12 |
+| 编辑器 UI（GPUI / `gpui-kit`）与事件循环/纹理共享 | `mir-editor-core` 零 UI 依赖；M12 实现离屏纹理/子表面适配；ADR-0009 记录许可证与 API 稳定性 | M12 |
 | 编辑器工作量被低估 | 核心/UI 解耦、功能裁剪；先做搭关卡必需工具 | M12 |
 | 范围失控（想对齐 UE 全部功能） | 同心环 + 里程碑 Gate；非目标写死；每个版本只做垂直切片 | 全程 |
 | 外部物理后端的契约/集成/确定性 | trait 契约 + 可复用契约测试；`NullPhysicsBackend` 兜底 CI；坐标/生命周期/序列化文档化 | M6、v0.4 |

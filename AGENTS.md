@@ -60,7 +60,7 @@ Workspace 成员由根 `Cargo.toml` 定义为 `crates/*`、`tools/*` 和 `tests`
 应用层   miriya-app · 游戏项目 · miriya-editor
 门面     miriya-engine
 工具层   miriya-cli · mir-build · mir-bindgen · mir-vulkan-probe
-编辑器   mir-editor-core · mir-editor-ui · mir-editor-gpui / mir-editor-egui（仅编辑器二进制）
+编辑器   mir-editor-core · mir-editor-ui · mir-editor-gpui（仅编辑器二进制）
 运行时   mir-render · mir-scene · mir-physics（仅接口） · mir-animation · mir-audio · mir-ui · mir-gameplay · mir-script · mir-net
 数据层   mir-asset · mir-serialize · mir-shader · mir-uasset
 平台层   mir-window · mir-input · mir-platform
@@ -73,7 +73,7 @@ Workspace 成员由根 `Cargo.toml` 定义为 `crates/*`、`tools/*` 和 `tests`
 - `crates/mir-render/src/backend.rs` 用 `enum ActiveBackend` 在 wgpu 与 Vulkan 之间静态分发；后端实现在 `src/wgpu/` 与 `src/vulkan/`。`mir-render` 不依赖 `mir-scene`，只消费 `Extract` 帧数据。
 - `mir-asset` 负责 UUIDv7 `AssetId`、注册表/依赖图、rayon 异步加载、`.miasset` zstd 容器与热重载；`mir-build` 和 `miriya-cli` 在其上做 cook。
 - `mir-scene` = ECS World + Actor 元数据/层级，世界矩阵按拓扑序烘焙进渲染帧数据。`Transform` 归 `mir-math`。
-- `mir-editor-core` 只依赖 `mir-math` + `thiserror`，保持 UI 无关；GPUI/egui 只作为 `miriya-editor` 的可选 feature。编辑器入口 `crates/miriya-editor/src/main.rs` 目前仍是占位。
+- `mir-editor-core` 只依赖 `mir-math` + `thiserror`，保持 UI 无关；编辑器 UI 统一采用 GPUI（`gpui-kit`），仅经 `miriya-editor` 的 `gpui` feature 链接。编辑器入口 `crates/miriya-editor/src/main.rs` 目前仍是占位。
 - `mir-physics` 只有 `PhysicsBackend` 契约、世代句柄、固定步与 `NullPhysicsBackend`；仓库内没有求解器。
 - `mir-script` / `managed/Miriya.Runtime` / `managed/Miriya.Scripting` 规划用 hostfxr 托管 C#，边界是版本化 C ABI + 不透明 64 位句柄；当前为空壳。
 
@@ -83,7 +83,7 @@ Workspace 成员由根 `Cargo.toml` 定义为 `crates/*`、`tools/*` 和 `tests`
 2. **图形**：只有 wgpu（默认优先）与 Vulkan 1.3 / `vulkanalia`（回退或显式）两套后端，共用同一公共 API。图形类型不得泄漏到 `mir-render` 之外；禁止新增 ash/DX12/OpenGL/Metal 或第三套原生后端。
 3. **脚本**：玩法逻辑只用 C#；不做蓝图、节点图或 WASM 脚本。渲染线程与音频线程禁止调用托管代码。
 4. **物理**：不实现物理引擎。不要在运行时 crate 或仓库内引入具体求解器；外部后端通过 `PhysicsPlugin` 注入。
-5. **编辑器**：`mir-editor-core` 不得依赖 egui/GPUI/winit/图形 API。切换 UI 后端不应改动核心逻辑；运行时与门面不得依赖编辑器。
+5. **编辑器**：`mir-editor-core` 不得依赖 GPUI/winit/图形 API。编辑器 UI 统一采用 GPUI（`gpui-kit`），核心逻辑保持 UI 无关；运行时与门面不得依赖编辑器。
 6. **依赖方向**：底层 crate 不依赖上层；子 crate 显式声明依赖，不得借门面 re-export 形成隐式耦合；`mir-render` 通过帧数据而非 ECS/Scene 解耦。
 7. **Rust 风格**：用所有权/newtype/enum/trait/Result；不模拟 C++ 继承、虚表或 `UObject` 布局。库错误用 `thiserror`，CLI/应用用 `anyhow`；运行时与资产解析不用 `panic!` / `unwrap` 做控制流。
 8. **unsafe**：集中在 FFI/Vulkan/音频/平台边界，每处写 `// SAFETY:`；其他 crate 使用 `#![forbid(unsafe_code)]`。禁止提交 `dbg!`、调试打印和死代码。

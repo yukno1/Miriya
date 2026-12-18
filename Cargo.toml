@@ -37,6 +37,9 @@ clap = { version = "4.5", features = ["derive"] }
 anyhow = "1"
 # M7：输入动作映射的键位重绑配置持久化（TOML）。
 toml = "0.8"
+# M12：编辑器 GPUI 后端（GPUI、GPUI Base、GPUI Component 与默认资源）。
+# 仅编辑器二进制按 feature 链接，不得进入运行时或门面。
+gpui-kit = "1"
 
 # 本机 MSVC 18 的 cl.exe 在 zstd-sys 使用 /Z7 时触发 D8050；
 # 仅对该 C 依赖关闭 profile 调试信息，不影响引擎自身的 debug 构建。

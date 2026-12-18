@@ -14,7 +14,7 @@ Miriya 以 UE 5.8.4 作为行为参考，但必须明确「借鉴」与「复制
 1. **clean-room 声明**：不复制、不翻译 UE 源代码；不将 UE 头文件/实现细节作为设计输入；
    仅依据公开文档、API 参考与可观察行为。任何从 UE 源码「移植」的 PR 一律拒绝（§11.6）。
 2. **行为对齐而非 1:1 迁移**：对 UE 子系统做近似替代（如ECS→hecs封装、RHI→单一Vulkan、Slate/UMG→自研UI+
-   可插拔编辑器后端），在 README §7 记录映射与「近似/替代/不做」状态。
+   GPUI 编辑器 UI），在 README §7 记录映射与「近似/替代/不做」状态。
 3. **Rust 惯用法优先**：公共 API 使用所有权/借用、newtype、`enum`、trait/泛型、`Result`、迭代器；
    参数用 `&T`/`&mut T`/`impl AsRef`/`Into`，避免 bool 参数与 out 指针；用 newtype/enum 表达领域语义，
    禁止裸 `u32`/`bool` 跨模块传业务概念（§11.2）。

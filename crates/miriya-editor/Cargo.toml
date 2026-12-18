@@ -13,9 +13,8 @@ miriya-engine = { workspace = true }
 mir-editor-core = { path = "../mir-editor-core" }
 mir-editor-ui = { path = "../mir-editor-ui" }
 mir-editor-gpui = { path = "../mir-editor-gpui", optional = true }
-mir-editor-egui = { path = "../mir-editor-egui", optional = true }
+gpui-kit = { workspace = true, optional = true }
 
 [features]
 default = []
-gpui = ["dep:mir-editor-gpui"]
-egui = ["dep:mir-editor-egui"]
+gpui = ["dep:mir-editor-gpui", "dep:gpui-kit"]
