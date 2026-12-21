@@ -14,8 +14,8 @@ pub(super) struct GpuBuffer {
 
 /// 延迟销毁条目（R-09）：GPU 缓冲 + 显存区间 + 关联帧 fence。
 ///
-/// fence 信号后（所有引用该资源的提交已完成）才真正 `destroy_buffer` 并归还分配器；
-/// 队列按 fence 提交顺序天然有序，绑定「下一帧」的 fence 即可覆盖全部更早的在飞提交。
+/// fence 信号后才真正 `destroy_buffer` 并归还分配器；fence 取**最近一次提交**
+/// 所在帧槽位的 fence（见 [`VulkanCore::latest_submission_fence`]）。
 pub(super) struct DeletionEntry {
     pub(super) fence: vk::Fence,
     pub(super) buffers: Vec<(vk::Buffer, Allocation)>,
@@ -32,6 +32,11 @@ pub(super) struct DeletionImage {
     pub(super) allocation: Allocation,
     pub(super) view: vk::ImageView,
     pub(super) sampler: vk::Sampler,
+}
+
+/// 最近一次提交所用的帧槽位：`frame_index` 指向下一次提交的槽位，故减一。
+fn latest_submission_slot(frame_index: usize, frame_count: usize) -> usize {
+    (frame_index + frame_count - 1) % frame_count
 }
 
 impl VulkanCore {
@@ -114,17 +119,23 @@ impl VulkanCore {
         // SAFETY: staging 内存为 HOST_VISIBLE|HOST_COHERENT，映射区间与 bytes 匹配；
         // 该分配不在持久映射块中（相机 UBO 为 dedicated），unmap 不影响其他映射。
         unsafe {
-            let mapped = self
-                .device
-                .map_memory(
-                    staging.allocation.memory,
-                    staging.allocation.offset,
-                    size,
-                    vk::MemoryMapFlags::empty(),
-                )
-                .map_err(|error| format!("映射 staging 内存失败: {error}"))?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.cast::<u8>(), bytes.len());
-            self.device.unmap_memory(staging.allocation.memory);
+            let mapped = self.device.map_memory(
+                staging.allocation.memory,
+                staging.allocation.offset,
+                size,
+                vk::MemoryMapFlags::empty(),
+            );
+            match mapped {
+                Ok(mapped) => {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.cast::<u8>(), bytes.len());
+                    self.device.unmap_memory(staging.allocation.memory);
+                }
+                Err(error) => {
+                    // 映射失败：staging 从未被 GPU 引用，立即释放，避免泄漏。
+                    self.release_buffer(staging);
+                    return Err(format!("映射 staging 内存失败: {error}"));
+                }
+            }
         }
 
         let buffer = match self.create_buffer(
@@ -215,6 +226,15 @@ impl VulkanCore {
         Ok(())
     }
 
+    /// 最近一次提交所在帧槽位的 fence；调用方需保证 `frames` 非空。
+    ///
+    /// 队列按提交序完成，该 fence 信号即保证所有可能引用被销毁资源的提交已完成。
+    /// 不能绑「下一帧」（`frame_index`）的 fence：它只由两帧前的旧提交信号，
+    /// 最近一次提交（另一槽位）可能仍在读写该资源。
+    pub(super) fn latest_submission_fence(&self) -> vk::Fence {
+        self.frames[latest_submission_slot(self.frame_index, self.frames.len())].fence
+    }
+
     /// 冲销队列：销毁所有 fence 已匹配（或 `fence = None` 即全部）的延迟销毁条目。
     ///
     /// 帧循环在本帧 fence 等待返回后调用；`Drop` / 重建交换链在 `wait_idle` 后以
@@ -257,5 +277,18 @@ impl VulkanCore {
             }
         }
         self.deletions = remaining;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_submission_slot_is_the_previous_slot() {
+        // frame_index 指向下一次提交；最近一次提交在环形前一个槽位。
+        assert_eq!(latest_submission_slot(0, 2), 1);
+        assert_eq!(latest_submission_slot(1, 2), 0);
+        assert_eq!(latest_submission_slot(0, 3), 2);
     }
 }

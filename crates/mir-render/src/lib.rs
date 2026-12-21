@@ -81,6 +81,8 @@ pub enum RenderInitError {
     Texture(String),
     #[error("wgpu backend initialization failed: {0}")]
     Wgpu(String),
+    #[error("unsupported by the active rendering backend: {0}")]
+    Unsupported(String),
     #[error("all rendering backends failed: {0:?}")]
     AllBackendsFailed(Vec<(BackendKind, String)>),
     #[error("renderer is not initialized")]
@@ -135,6 +137,10 @@ pub struct RenderContext {
     /// 本帧级联阴影（M5 批次 F）；默认 disabled，不影响未接入场景。
     shadows: ShadowData,
     frame_error: Option<String>,
+    /// 非帧路径（如 `resize`）产生的错误，等下一次成功出帧时再并入 `frame_error`。
+    pending_error: Option<String>,
+    /// 初始化时全部后端失败的诊断；后续资源操作据此返回 `AllBackendsFailed`。
+    init_failure: Option<Vec<(BackendKind, String)>>,
     validation: bool,
     /// 每帧把 RenderGraph 依赖图 dump 成 DOT 文件（批次 B R-05）。
     graph_dump: bool,
@@ -157,6 +163,8 @@ impl RenderContext {
             lights: Vec::new(),
             shadows: ShadowData::default(),
             frame_error: None,
+            pending_error: None,
+            init_failure: None,
             validation: default_validation(),
             graph_dump: false,
         }
@@ -208,6 +216,7 @@ impl RenderContext {
         }
         if self.backend.is_none() {
             self.status = RendererStatus::Failed(describe_attempts(&attempts));
+            self.init_failure = Some(attempts);
         }
         self.initialized = true;
     }
@@ -245,6 +254,7 @@ impl RenderContext {
             }
         }
         self.status = RendererStatus::Failed(describe_attempts(&attempts));
+        self.init_failure = Some(attempts.clone());
         self.initialized = true;
         Err(RenderInitError::AllBackendsFailed(attempts))
     }
@@ -267,6 +277,17 @@ impl RenderContext {
     /// 最近一帧的错误（无交换链/无后端时为 `None`）。
     pub fn frame_error(&self) -> Option<&str> {
         self.frame_error.as_deref()
+    }
+
+    /// 取后端；初始化已降级为全后端失败时返回真实失败原因，而不是 `NotInitialized`。
+    fn backend_mut(&mut self) -> Result<&mut ActiveBackend, RenderInitError> {
+        match self.backend.as_mut() {
+            Some(backend) => Ok(backend),
+            None => Err(match &self.init_failure {
+                Some(attempts) => RenderInitError::AllBackendsFailed(attempts.clone()),
+                None => RenderInitError::NotInitialized,
+            }),
+        }
     }
 
     /// 运行时开关 RenderGraph 依赖图 dump（初始化前后均可调用）。
@@ -314,7 +335,8 @@ impl RenderContext {
         if let Some(backend) = self.backend.as_mut()
             && let Err(error) = backend.resize(width, height)
         {
-            self.frame_error = Some(error);
+            // resize 不在出帧路径上：先挂起，等下一次成功出帧时再暴露，避免被覆盖丢失。
+            self.pending_error = Some(error);
         }
     }
 
@@ -385,10 +407,7 @@ impl RenderContext {
         &mut self,
         data: &MaterialData,
     ) -> Result<MaterialHandle, RenderInitError> {
-        let backend = self
-            .backend
-            .as_mut()
-            .ok_or(RenderInitError::NotInitialized)?;
+        let backend = self.backend_mut()?;
         backend
             .create_material(data)
             .map_err(RenderInitError::Material)
@@ -403,10 +422,7 @@ impl RenderContext {
 
     /// 创建 GPU 网格：需要先完成渲染初始化（headless 下也可上传，只是不会被绘制）。
     pub fn create_mesh(&mut self, data: &MeshData) -> Result<MeshHandle, RenderInitError> {
-        let backend = self
-            .backend
-            .as_mut()
-            .ok_or(RenderInitError::NotInitialized)?;
+        let backend = self.backend_mut()?;
         backend.create_mesh(data).map_err(RenderInitError::Mesh)
     }
 
@@ -422,10 +438,7 @@ impl RenderContext {
     /// headless 下同样可创建（设备与分配器可用，只是不会被绘制引用）。
     /// 纹理槽位上限 128（`MAX_TEXTURES`），超限返回 `Texture` 错误。
     pub fn create_texture(&mut self, data: &TextureData) -> Result<TextureHandle, RenderInitError> {
-        let backend = self
-            .backend
-            .as_mut()
-            .ok_or(RenderInitError::NotInitialized)?;
+        let backend = self.backend_mut()?;
         backend
             .create_texture(data)
             .map_err(RenderInitError::Texture)
@@ -441,15 +454,18 @@ impl RenderContext {
     /// 设置 IBL 环境贴图（M5 批次 E）。
     ///
     /// 数据必须是单 mip 的 `R16G16B16A16Sfloat` equirect 图像。wgpu 路径会一次性
-    /// 预计算 cubemap / irradiance / prefiltered / BRDF LUT；Vulkan 回退路径保持
-    /// 原半球环境项。渲染器未初始化时返回 [`RenderInitError::NotInitialized`]。
+    /// 预计算 cubemap / irradiance / prefiltered / BRDF LUT；Vulkan 回退路径不支持，
+    /// 返回 [`RenderInitError::Unsupported`]。渲染器未初始化时返回 [`RenderInitError::NotInitialized`]。
     pub fn set_environment(&mut self, data: &TextureData) -> Result<(), RenderInitError> {
         crate::texture::validate_environment_data(data).map_err(RenderInitError::Wgpu)?;
-        let backend = self
-            .backend
-            .as_mut()
-            .ok_or(RenderInitError::NotInitialized)?;
-        backend.set_environment(data).map_err(RenderInitError::Wgpu)
+        let backend = self.backend_mut()?;
+        let result = backend.set_environment(data);
+        // 后端以字符串报错：按后端类型区分「能力不支持」与「上传失败」。
+        let kind = backend.kind();
+        result.map_err(|message| match kind {
+            BackendKind::Vulkan => RenderInitError::Unsupported(message),
+            BackendKind::Wgpu => RenderInitError::Wgpu(message),
+        })
     }
 
     /// 完成本帧：清屏 → 提交 → 呈现。headless 或窗口最小化时为空操作。
@@ -471,8 +487,9 @@ impl RenderContext {
                 &self.draws,
             ) {
                 self.frame_error = Some(error);
+                self.pending_error = None;
             } else {
-                self.frame_error = None;
+                self.frame_error = self.pending_error.take();
             }
         }
     }
@@ -600,6 +617,18 @@ mod tests {
         }
     }
 
+    /// 有可用后端时返回 true；降级为 `Failed` 时确认诊断已记录，不再静默跳过。
+    fn gpu_available(context: &RenderContext) -> bool {
+        match context.status() {
+            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. } => true,
+            RendererStatus::Failed(details) => {
+                assert!(!details.is_empty(), "Failed 状态必须带后端失败诊断");
+                false
+            }
+            other => panic!("初始化后状态异常：{other:?}"),
+        }
+    }
+
     #[test]
     fn new_context_is_uninitialized() {
         let context = RenderContext::new(1280, 720);
@@ -651,6 +680,33 @@ mod tests {
         }
     }
 
+    /// 默认测试集只走 wgpu（Auto 首选），这里显式走一遍 Vulkan 的
+    /// 分配器/fence/barrier/深度路径，避免回退后端长期无执行覆盖。
+    #[test]
+    fn vulkan_backend_renders_frames_when_available() {
+        let mut context = RenderContext::new(320, 240).with_backend(BackendPreference::Vulkan);
+        context.init();
+        if !gpu_available(&context) {
+            return;
+        }
+        assert_eq!(context.backend_kind(), Some(BackendKind::Vulkan));
+
+        let mesh = context
+            .create_mesh(&crate::cube())
+            .expect("Vulkan 网格上传");
+        for _ in 0..3 {
+            context.begin_frame([0.1, 0.1, 0.1, 1.0]);
+            context.submit(mesh, InstanceData::default());
+            context.end_frame();
+            assert!(
+                context.frame_error().is_none(),
+                "{:?}",
+                context.frame_error()
+            );
+        }
+        context.destroy_mesh(mesh);
+    }
+
     #[test]
     fn resize_updates_render_target() {
         let mut context = RenderContext::new(640, 480);
@@ -687,11 +743,7 @@ mod tests {
         let mut context = RenderContext::new(320, 240);
         context.init();
 
-        // 无 Vulkan 设备（CI/无 GPU）的环境直接跳过，保持测试可移植。
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 
@@ -728,11 +780,7 @@ mod tests {
         let mut context = RenderContext::new(320, 240);
         context.init();
 
-        // 无 Vulkan 设备（CI/无 GPU）的环境直接跳过，保持测试可移植。
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 
@@ -751,6 +799,22 @@ mod tests {
         assert_ne!(texture, reused);
         context.destroy_texture(reused);
 
+        // 字段为 pub：绕过 `new` 构造的越界数据必须在消费端被拒绝。
+        let invalid = TextureData {
+            format: ImageFormat::R8G8B8A8Unorm,
+            width: 4,
+            height: 4,
+            mip_data: vec![MipRange {
+                offset: usize::MAX - 3,
+                length: 4,
+            }],
+            bytes: vec![0; 64],
+        };
+        assert!(matches!(
+            context.create_texture(&invalid),
+            Err(RenderInitError::Texture(_))
+        ));
+
         // 上传完成后分配器应无残留（M5 批次 A 泄漏守恒）。
         assert_eq!(context.allocated_bytes(), baseline);
     }
@@ -762,10 +826,7 @@ mod tests {
     fn texture_upload_validation_layer_when_vulkan_available() {
         let mut context = RenderContext::new(320, 240).with_validation(true);
         context.init();
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 
@@ -785,11 +846,7 @@ mod tests {
         let mut context = RenderContext::new(320, 240);
         context.init();
 
-        // 无 Vulkan 设备（CI/无 GPU）的环境直接跳过，保持测试可移植。
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 
@@ -876,11 +933,7 @@ mod tests {
         // R-10：1000 次 create/destroy 循环后分配计数必须守恒（回到 0）。
         let mut context = RenderContext::new(320, 240);
         context.init();
-        // 无 Vulkan 设备（CI/无 GPU）的环境显式跳过，保持测试可移植。
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 
@@ -898,10 +951,7 @@ mod tests {
         // R-10：交错大小的网格反复创建/部分销毁，最终全部销毁后应回到 0。
         let mut context = RenderContext::new(320, 240);
         context.init();
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 
@@ -945,10 +995,7 @@ mod tests {
         // R-11：headless 下多材质创建/提交/销毁不 panic，且分配守恒（Gate 6 验收路径）。
         let mut context = RenderContext::new(320, 240);
         context.init();
-        if !matches!(
-            context.status(),
-            RendererStatus::Wgpu { .. } | RendererStatus::Vulkan { .. }
-        ) {
+        if !gpu_available(&context) {
             return;
         }
 

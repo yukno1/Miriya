@@ -3,7 +3,7 @@
 use vulkanalia::prelude::v1_0::*;
 
 use crate::allocator::Allocation;
-use crate::material::{MaterialData, MaterialHandle, material_data_bytes};
+use crate::material::{MAX_MATERIALS, MaterialData, MaterialHandle, material_data_bytes};
 
 use super::VulkanCore;
 use super::buffer::DeletionEntry;
@@ -29,6 +29,10 @@ impl VulkanCore {
         &mut self,
         data: &MaterialData,
     ) -> Result<MaterialHandle, String> {
+        // 与 wgpu 侧共用同一共享契约（MAX_MATERIALS）。
+        if self.materials.len() >= MAX_MATERIALS && !self.materials.has_free() {
+            return Err(format!("材质槽位已满（MAX_MATERIALS = {MAX_MATERIALS}）"));
+        }
         let buffer = self.create_buffer(
             MATERIAL_UBO_SIZE,
             vk::BufferUsageFlags::UNIFORM_BUFFER,
@@ -139,9 +143,9 @@ impl VulkanCore {
             // headless：无帧在飞行，参数 UBO 创建后未被 GPU 引用，立即释放安全。
             self.release_material(material);
         } else {
-            // 延迟回收（R-09）：绑定下一帧的 fence——其信号保证所有更早的
-            // 在飞提交已完成（队列操作按提交序完成）。
-            let fence = self.frames[self.frame_index].fence;
+            // 延迟回收（R-09）：绑定最近一次提交的 fence——其信号保证所有
+            // 可能引用该材质的提交已完成（队列操作按提交序完成）。
+            let fence = self.latest_submission_fence();
             self.deletions.push(DeletionEntry {
                 fence,
                 buffers: vec![(material.buffer, material.allocation)],

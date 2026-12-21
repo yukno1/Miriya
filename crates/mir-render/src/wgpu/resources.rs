@@ -74,7 +74,7 @@ pub(crate) fn wgpu_format(format: ImageFormat) -> TextureFormat {
     match format {
         ImageFormat::R8G8B8A8Unorm => TextureFormat::Rgba8Unorm,
         ImageFormat::R8G8B8A8Srgb => TextureFormat::Rgba8UnormSrgb,
-        ImageFormat::B10G11R11Ufloat => TextureFormat::Rgb10a2Unorm,
+        ImageFormat::B10G11R11Ufloat => TextureFormat::Rg11b10Ufloat,
         ImageFormat::R16G16B16A16Sfloat => TextureFormat::Rgba16Float,
         ImageFormat::R32Sfloat => TextureFormat::R32Float,
         ImageFormat::D32Sfloat => TextureFormat::Depth32Float,
@@ -235,6 +235,9 @@ impl WgpuCore {
     }
 
     pub(crate) fn create_texture(&mut self, data: &TextureData) -> Result<TextureHandle, String> {
+        if !data.is_valid() {
+            return Err("纹理数据无效：mip 布局越界或尺寸不匹配".to_string());
+        }
         if self.textures.len() >= MAX_TEXTURES && !self.textures.has_free() {
             return Err(format!("纹理槽位已满（MAX_TEXTURES = {MAX_TEXTURES}）"));
         }
@@ -369,6 +372,10 @@ mod tests {
         assert_eq!(
             wgpu_format(ImageFormat::R8G8B8A8Srgb),
             TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(
+            wgpu_format(ImageFormat::B10G11R11Ufloat),
+            TextureFormat::Rg11b10Ufloat
         );
         assert_eq!(
             wgpu_format(ImageFormat::D32Sfloat),

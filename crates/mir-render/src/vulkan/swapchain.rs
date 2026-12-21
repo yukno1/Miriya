@@ -76,8 +76,14 @@ impl VulkanCore {
         let swapchain = unsafe { self.device.create_swapchain_khr(&info, None) }
             .map_err(|error| RenderInitError::Swapchain(error.to_string()))?;
         // SAFETY: swapchain 刚刚创建成功且仍有效。
-        let images = unsafe { self.device.get_swapchain_images_khr(swapchain) }
-            .map_err(|error| RenderInitError::Swapchain(error.to_string()))?;
+        let images = match unsafe { self.device.get_swapchain_images_khr(swapchain) } {
+            Ok(images) => images,
+            Err(error) => {
+                // SAFETY: swapchain 刚创建、尚未写入字段，可直接销毁。
+                unsafe { self.device.destroy_swapchain_khr(swapchain, None) };
+                return Err(RenderInitError::Swapchain(error.to_string()));
+            }
+        };
 
         let mut views = Vec::with_capacity(images.len());
         for &image in &images {
@@ -95,8 +101,19 @@ impl VulkanCore {
                 .components(vk::ComponentMapping::builder().build())
                 .subresource_range(subresource);
             // SAFETY: image 来自本 swapchain，格式与子资源范围匹配。
-            let view = unsafe { self.device.create_image_view(&view_info, None) }
-                .map_err(|error| RenderInitError::Swapchain(error.to_string()))?;
+            let view = match unsafe { self.device.create_image_view(&view_info, None) } {
+                Ok(view) => view,
+                Err(error) => {
+                    // SAFETY: 已创建的视图与 swapchain 均由本设备创建且未写入字段。
+                    unsafe {
+                        for view in views.drain(..) {
+                            self.device.destroy_image_view(view, None);
+                        }
+                        self.device.destroy_swapchain_khr(swapchain, None);
+                    }
+                    return Err(RenderInitError::Swapchain(error.to_string()));
+                }
+            };
             views.push(view);
         }
         self.swapchain = Some(swapchain);
@@ -130,7 +147,61 @@ impl VulkanCore {
         Ok(())
     }
 
+    /// 重新查询 surface 支持的格式与呈现模式（显示器/色彩空间变化后可能改变）。
+    fn refresh_surface_format(&mut self) -> Result<(), String> {
+        let surface = self.surface.ok_or_else(|| "无 surface".to_string())?;
+        // SAFETY: physical_device 与 surface 仍有效且未被销毁。
+        let formats = unsafe {
+            self.instance
+                .get_physical_device_surface_formats_khr(self.physical_device, surface)
+        }
+        .map_err(|error| format!("查询 surface 格式失败: {error}"))?;
+        // SAFETY: 同上。
+        let modes = unsafe {
+            self.instance
+                .get_physical_device_surface_present_modes_khr(self.physical_device, surface)
+        }
+        .map_err(|error| format!("查询 surface 呈现模式失败: {error}"))?;
+        let format = formats
+            .first()
+            .copied()
+            .ok_or_else(|| "no surface format available".to_string())?;
+        let mode = modes
+            .iter()
+            .copied()
+            .find(|mode| *mode == vk::PresentModeKHR::IMMEDIATE)
+            .or_else(|| {
+                modes
+                    .iter()
+                    .copied()
+                    .find(|mode| *mode == vk::PresentModeKHR::FIFO)
+            })
+            .ok_or_else(|| "no present mode available".to_string())?;
+        self.surface_format = Some(format!("{:?}", format.format));
+        self.present_mode = Some(format!("{mode:?}"));
+        self.format_value = Some(format);
+        self.mode_value = Some(mode);
+        Ok(())
+    }
+
+    /// 销毁当前交换链与其视图（设备必须已空闲）。
+    fn discard_swapchain(&mut self) {
+        for view in self.image_views.drain(..) {
+            // SAFETY: view 由本对象创建且尚未销毁。
+            unsafe { self.device.destroy_image_view(view, None) };
+        }
+        if let Some(swapchain) = self.swapchain.take() {
+            // SAFETY: swapchain 由本对象创建且设备已空闲。
+            unsafe { self.device.destroy_swapchain_khr(swapchain, None) };
+        }
+        // 旧交换链的图像句柄随交换链销毁而失效，先清空，避免引用悬垂句柄。
+        self.swapchain_images.clear();
+    }
+
     /// 窗口尺寸变化后重建交换链（同步等待 GPU 空闲）。
+    ///
+    /// 任一步失败都丢弃新交换链并返回错误；调用方下一帧会因 `swapchain = None`
+    /// 再次进入重建，而不是永久黑屏。
     pub(crate) fn recreate_swapchain(&mut self, width: u32, height: u32) -> Result<(), String> {
         if self.surface.is_none() {
             return Ok(());
@@ -140,21 +211,19 @@ impl VulkanCore {
             .map_err(|error| format!("等待设备空闲失败: {error}"))?;
         // 设备已空闲：顺带回收全部待销毁缓冲（R-09）。
         self.flush_deletions(None);
-        for view in self.image_views.drain(..) {
-            // SAFETY: view 由本对象创建且尚未销毁。
-            unsafe { self.device.destroy_image_view(view, None) };
-        }
-        if let Some(swapchain) = self.swapchain.take() {
-            // SAFETY: swapchain 由本对象创建且设备已空闲。
-            unsafe { self.device.destroy_swapchain_khr(swapchain, None) };
-        }
-        // 旧交换链的图像句柄随交换链销毁而失效，重建前先清空，避免引用悬垂句柄。
-        self.swapchain_images.clear();
+        self.discard_swapchain();
         let old_format = self.format_value;
+        self.refresh_surface_format()?;
         self.create_swapchain(width.max(1), height.max(1))
             .map_err(|error| error.to_string())?;
-        self.create_depth_resources()?;
-        self.recreate_render_finished()?;
+        if let Err(error) = self.create_depth_resources() {
+            self.discard_swapchain();
+            return Err(error);
+        }
+        if let Err(error) = self.recreate_render_finished() {
+            self.discard_swapchain();
+            return Err(error);
+        }
         if self.format_value != old_format {
             self.destroy_pipeline();
             self.init_pipeline()?;

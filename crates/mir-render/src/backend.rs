@@ -189,27 +189,35 @@ impl ActiveBackend {
         }
     }
 
-    /// 同步本帧光照（M5 批次 B）：wgpu 写入 set 2；Vulkan 回退路径暂不使用新特性。
+    /// 同步本帧光照（M5 批次 B）：wgpu 写入 set 2；Vulkan 回退路径忽略并告警一次。
     pub(crate) fn set_lights(&mut self, lights: &[LightData]) {
         match self {
             Self::Wgpu(core) => core.set_lights(lights),
-            Self::Vulkan(_) => {}
+            Self::Vulkan(core) => {
+                if !lights.is_empty() {
+                    core.warn_ignored_features("灯光");
+                }
+            }
         }
     }
 
-    /// 同步本帧级联阴影（M5 批次 F）：wgpu 写入 set 4；Vulkan 回退路径暂不使用新特性。
+    /// 同步本帧级联阴影（M5 批次 F）：wgpu 写入 set 4；Vulkan 回退路径忽略并告警一次。
     pub(crate) fn set_shadows(&mut self, shadows: &ShadowData) {
         match self {
             Self::Wgpu(core) => core.set_shadows(shadows),
-            Self::Vulkan(_) => {}
+            Self::Vulkan(core) => {
+                if shadows.enabled {
+                    core.warn_ignored_features("级联阴影");
+                }
+            }
         }
     }
 
-    /// 设置 IBL 环境贴图（M5 批次 E）：wgpu 预计算；Vulkan 回退路径保持半球环境项。
+    /// 设置 IBL 环境贴图（M5 批次 E）：仅 wgpu 预计算；Vulkan 回退路径显式报不支持。
     pub(crate) fn set_environment(&mut self, data: &TextureData) -> Result<(), String> {
         match self {
             Self::Wgpu(core) => set_environment_ibl(core, data),
-            Self::Vulkan(_) => Ok(()),
+            Self::Vulkan(_) => Err("Vulkan 回退路径不支持 IBL 环境贴图".to_string()),
         }
     }
 
@@ -231,8 +239,7 @@ impl ActiveBackend {
     pub(crate) fn wait_for_gpu(&self) {
         match self {
             Self::Wgpu(core) => core.wait_for_gpu(),
-            // Vulkan 侧 frame fence 由现有 DeletionQueue 管理，无需额外同步。
-            Self::Vulkan(_) => {}
+            Self::Vulkan(core) => core.wait_for_gpu(),
         }
     }
 }

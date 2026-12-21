@@ -39,9 +39,9 @@ impl VulkanCore {
             // headless：无帧在飞行，上传路径已同步等待队列，立即释放安全。
             self.release_mesh(mesh);
         } else {
-            // 延迟回收（R-09）：绑定下一帧的 fence——其信号保证所有更早的
-            // 在飞提交已完成（队列操作按提交序完成）。
-            let fence = self.frames[self.frame_index].fence;
+            // 延迟回收（R-09）：绑定最近一次提交的 fence——其信号保证所有
+            // 可能引用该网格的提交已完成（队列操作按提交序完成）。
+            let fence = self.latest_submission_fence();
             self.deletions.push(DeletionEntry {
                 fence,
                 buffers: vec![

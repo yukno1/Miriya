@@ -38,19 +38,27 @@ impl VulkanCore {
         if self.surface.is_none() {
             return Ok(());
         }
-        if self.swapchain_outdated {
-            self.swapchain_outdated = false;
+        // 标记失效或重建失败后无交换链：每帧尝试重建并上报错误，避免永久黑屏。
+        if self.swapchain_outdated || self.swapchain.is_none() {
             self.recreate_swapchain(width.max(1), height.max(1))?;
         }
 
-        let swapchain = match self.swapchain {
-            Some(swapchain) => swapchain,
-            None => return Ok(()),
+        let Some(swapchain) = self.swapchain else {
+            return Err("交换链重建后仍缺失".to_string());
         };
         // 交换链尺寸与窗口尺寸是否不一致；先算好，避免持有 `frame` 可变借用时再借 `self`。
         let target_differs = self.target_differs(width, height);
         if self.frames.len() != MAX_FRAMES_IN_FLIGHT {
             return Ok(());
+        }
+        // 呈现信号量数量必须与交换链图像数一致；不一致时在 acquire 前失败，
+        // 避免 acquire 消耗信号量后不提交造成的后续 VUID 违规。
+        if self
+            .frames
+            .iter()
+            .any(|frame| frame.render_finished.len() != self.image_views.len())
+        {
+            return Err("呈现信号量与交换链图像数不一致".to_string());
         }
         let frame_index = self.frame_index;
 
@@ -77,9 +85,6 @@ impl VulkanCore {
                 }
                 Err(error) => return Err(format!("获取交换链图像失败: {error}")),
             };
-            self.device
-                .reset_fences(&[frame.fence])
-                .map_err(|error| format!("重置 fence 失败: {error}"))?;
             if suboptimal == vk::SuccessCode::SUBOPTIMAL_KHR && target_differs {
                 self.swapchain_outdated = true;
             }
@@ -95,9 +100,17 @@ impl VulkanCore {
             // （创建时已一次性转入 DEPTH_ATTACHMENT_OPTIMAL，静态布局）与本帧绘制
             // 引用的网格 buffer；单个 graphics pass。编译产物驱动录制与 barrier。
             let (frame_graph, graph_images) = self.build_frame_graph(draws, index);
-            let compiled = frame_graph
-                .compile()
-                .map_err(|error| format!("RenderGraph 编译失败: {error}"))?;
+            let compiled = match frame_graph.compile() {
+                Ok(compiled) => compiled,
+                Err(error) => {
+                    // 录制中途失败：复位命令缓冲，避免下一轮 begin 因残留 recording 报错。
+                    let _ = self.device.reset_command_buffer(
+                        self.frames[frame_index].command_buffer,
+                        vk::CommandBufferResetFlags::empty(),
+                    );
+                    return Err(format!("RenderGraph 编译失败: {error}"));
+                }
+            };
             if self.graph_dump {
                 self.write_graph_dump(&frame_graph, &compiled);
             }
@@ -179,8 +192,8 @@ impl VulkanCore {
                             extent: frame.extent,
                         };
                         let depth = self
-                            .depth
-                            .as_ref()
+                            .depths
+                            .get(frame_index)
                             .ok_or_else(|| "深度资源未初始化".to_string())?;
                         let depth_attachment = vk::RenderingAttachmentInfo::builder()
                             .image_view(depth.view)
@@ -345,11 +358,23 @@ impl VulkanCore {
                 self.frames[frame_index].timings_valid = true;
             }
 
-            self.device
+            if let Err(error) = self
+                .device
                 .end_command_buffer(self.frames[frame_index].command_buffer)
-                .map_err(|error| format!("结束命令缓冲录制失败: {error}"))?;
+            {
+                let _ = self.device.reset_command_buffer(
+                    self.frames[frame_index].command_buffer,
+                    vk::CommandBufferResetFlags::empty(),
+                );
+                return Err(format!("结束命令缓冲录制失败: {error}"));
+            }
 
             let frame = &mut self.frames[frame_index];
+            // fence 只在提交前复位：此前任何提前返回都保持它处于已信号状态，
+            // 下一轮 wait 不会永久阻塞；复位后由本次提交重新信号它。
+            self.device
+                .reset_fences(&[frame.fence])
+                .map_err(|error| format!("重置 fence 失败: {error}"))?;
             let wait_semaphores = [frame.image_available];
             let stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
             let command_buffers = [frame.command_buffer];

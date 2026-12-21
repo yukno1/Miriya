@@ -1129,8 +1129,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
    （headless 测试通过），`mir-editor-ui`/`mir-editor-gpui` 仍为空壳，待 M12 落地。
 10. Vulkan builder 只保存切片指针，临时数组在 release 下可能失效；本次已修复一处，后续 unsafe 审查需持续检查
     同类模式，并把 release + 校验层运行纳入重要渲染改动的验收。
-11. Vulkan 回退路径仍有 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396` 校验错误（纹理上传时
-    `dstImageLayout=UNDEFINED`）；已在 M5 批次 E 之前的 HEAD 基线复现，非新引入，待恢复 Vulkan 特性开发时一并修复。
+11. Vulkan 纹理上传的 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396` 已修复（补全
+    `UNDEFINED → TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL` barrier）；代码已修，待有校验层环境复验后再移除本条。
 12. 本环境 release 构建因 `proc-macro2`/`thiserror` build script 清理 probe 目录被拒（`os error 5`）失败；
     M5 Gate 6 改以 debug 1080p 数据记录，不能与 release 基线直接比较。GitHub Actions 已按用户决策取消，
     着色器可重现性改由本地 `slangc` + `git diff` 验证。

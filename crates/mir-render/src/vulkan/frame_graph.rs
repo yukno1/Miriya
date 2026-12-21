@@ -29,7 +29,7 @@ impl VulkanCore {
             self.swapchain_images[image_index as usize],
             vk::ImageAspectFlags::COLOR,
         ));
-        if let Some(depth_resources) = &self.depth {
+        if let Some(depth_resources) = self.depths.get(image_index as usize) {
             images.push((
                 graph::ResourceId(1),
                 depth_resources.image,

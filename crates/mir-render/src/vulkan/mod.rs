@@ -59,7 +59,9 @@ pub(super) struct VulkanCore {
     frames: Vec<FrameResources>,
     /// 当前使用的帧下标（环形递增）。
     frame_index: usize,
-    depth: Option<DepthResources>,
+    /// 每帧一份深度附件（下标与 `frames` 对齐）：两帧在飞时共享单张深度图
+    /// 会形成跨提交 WAW/WAR 且无同步，按帧独立可完全消除该 hazard。
+    depths: Vec<DepthResources>,
     depth_format: Option<vk::Format>,
     /// 交换链被 acquire/present 报告为失效，需在下一帧重建。
     swapchain_outdated: bool,
@@ -112,6 +114,8 @@ pub(super) struct VulkanCore {
     timestamp_period: f32,
     /// 上一帧各 GPU pass 的耗时（毫秒），由 `read_pass_timings` 回读填充。
     last_pass_timings: Vec<(String, f32)>,
+    /// Vulkan 回退路径忽略灯光/阴影时只告警一次，避免每帧刷屏。
+    ignored_feature_warned: bool,
 }
 
 impl VulkanCore {
@@ -180,6 +184,20 @@ impl VulkanCore {
     /// 分配器未释放的子分配字节数（R-10 泄漏守恒断言用）。
     pub(super) fn allocated_bytes(&self) -> u64 {
         self.allocator.allocated_bytes()
+    }
+
+    /// 等待所有已提交工作完成（窗口销毁前的同步点）。
+    pub(super) fn wait_for_gpu(&self) {
+        // SAFETY: device 由本对象持有且仍有效。
+        let _ = unsafe { self.device.device_wait_idle() };
+    }
+
+    /// Vulkan 回退路径不支持某项特性时的一次性告警。
+    pub(super) fn warn_ignored_features(&mut self, feature: &str) {
+        if !self.ignored_feature_warned {
+            mir_log::warn!(target: "vulkan", "Vulkan 回退路径忽略 {feature}（见 ADR-0014）");
+            self.ignored_feature_warned = true;
+        }
     }
 }
 

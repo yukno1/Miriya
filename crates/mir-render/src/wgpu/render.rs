@@ -36,7 +36,8 @@ impl WgpuCore {
             self.resize(width, height)?;
         }
 
-        let frame_graph = graph::build_frame_graph_post(draws, self.bloom_levels);
+        let frame_graph =
+            graph::build_frame_graph_post(draws, self.bloom_levels, self.shadows.enabled);
         let compiled = frame_graph
             .compile()
             .map_err(|error| format!("RenderGraph 编译失败：{error}"))?;
@@ -68,13 +69,23 @@ impl WgpuCore {
             CurrentSurfaceTexture::Success(texture)
             | CurrentSurfaceTexture::Suboptimal(texture) => texture,
             CurrentSurfaceTexture::Outdated => {
-                self.resize(width, height)?;
+                // 尺寸未变时 `resize` 会提前返回，Outdated 必须无条件重新配置。
+                if let Some(config) = self.config.as_ref() {
+                    self.surface
+                        .as_ref()
+                        .expect("surface 存在")
+                        .configure(&self.device, config);
+                }
                 return Ok(());
             }
-            CurrentSurfaceTexture::Timeout
-            | CurrentSurfaceTexture::Occluded
-            | CurrentSurfaceTexture::Lost
-            | CurrentSurfaceTexture::Validation => return Ok(()),
+            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
+            // surface 丢失是真实错误：静默返回会让窗口永久不刷新且无上报。
+            CurrentSurfaceTexture::Lost => {
+                return Err("surface 已丢失，需要重新创建渲染上下文".to_string());
+            }
+            CurrentSurfaceTexture::Validation => {
+                return Err("surface 获取失败（wgpu 校验错误）".to_string());
+            }
         };
 
         // 非阻塞驱动上一帧的映射回调；未就绪的槽位保持 Pending，下一帧跳过采样。
@@ -195,6 +206,8 @@ impl WgpuCore {
             b: f64::from(clear_color[2]),
             a: f64::from(clear_color[3]),
         };
+        // HDR alpha 是视空间深度约定（0 = 背景，SSAO 据此跳过）；不能沿用清屏色 alpha。
+        let hdr_clear = Color { a: 0.0, ..clear };
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
@@ -260,7 +273,7 @@ impl WgpuCore {
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
-                            load: LoadOp::Clear(clear),
+                            load: LoadOp::Clear(hdr_clear),
                             store: StoreOp::Store,
                         },
                     };
@@ -452,7 +465,10 @@ impl WgpuCore {
                     pass.draw(0..3, 0..1);
                 }
                 // 每帧图内不含 transfer pass；资源上传走 device.queue 的同步路径。
-                _ => {}
+                // 未知 pass 必须报错：静默跳过会让 pass 改名后无声消失。
+                other => {
+                    return Err(format!("未处理的渲染 pass：{other}"));
+                }
             }
         }
 

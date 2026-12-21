@@ -99,6 +99,18 @@ pub enum TextureDataError {
         end: usize,
         total: usize,
     },
+    #[error("mip {level} 尺寸 {width}x{height} 按像素字节数计算溢出")]
+    SizeOverflow {
+        level: usize,
+        width: u32,
+        height: u32,
+    },
+    #[error("mip {level} 数据范围 offset {offset} + length {length} 溢出")]
+    MipRangeOverflow {
+        level: usize,
+        offset: usize,
+        length: usize,
+    },
 }
 
 impl TextureData {
@@ -110,6 +122,36 @@ impl TextureData {
         mip_data: Vec<MipRange>,
         bytes: Vec<u8>,
     ) -> Result<Self, TextureDataError> {
+        Self::validate(format, width, height, &mip_data, bytes.len())?;
+        Ok(Self {
+            format,
+            width,
+            height,
+            mip_data,
+            bytes,
+        })
+    }
+
+    /// 消费端复校验：字段为 `pub`，直接构造可绕过 [`TextureData::new`]，
+    /// GPU 上传前必须再验一次（与 `MeshData::is_valid` 口径一致）。
+    pub fn is_valid(&self) -> bool {
+        Self::validate(
+            self.format,
+            self.width,
+            self.height,
+            &self.mip_data,
+            self.bytes.len(),
+        )
+        .is_ok()
+    }
+
+    fn validate(
+        format: ImageFormat,
+        width: u32,
+        height: u32,
+        mip_data: &[MipRange],
+        bytes_len: usize,
+    ) -> Result<(), TextureDataError> {
         if width == 0 || height == 0 {
             return Err(TextureDataError::InvalidDimensions { width, height });
         }
@@ -133,7 +175,11 @@ impl TextureData {
             let expected = (level_width as usize)
                 .checked_mul(level_height as usize)
                 .and_then(|pixels| pixels.checked_mul(texel))
-                .expect("mip 尺寸在 u32 范围内不会溢出 usize");
+                .ok_or(TextureDataError::SizeOverflow {
+                    level,
+                    width: level_width,
+                    height: level_height,
+                })?;
             if mip.length != expected {
                 return Err(TextureDataError::MipSizeMismatch {
                     level,
@@ -141,23 +187,24 @@ impl TextureData {
                     actual: mip.length,
                 });
             }
-            let end = mip.offset + mip.length;
-            if end > bytes.len() {
+            let end =
+                mip.offset
+                    .checked_add(mip.length)
+                    .ok_or(TextureDataError::MipRangeOverflow {
+                        level,
+                        offset: mip.offset,
+                        length: mip.length,
+                    })?;
+            if end > bytes_len {
                 return Err(TextureDataError::MipOutOfRange {
                     level,
                     offset: mip.offset,
                     end,
-                    total: bytes.len(),
+                    total: bytes_len,
                 });
             }
         }
-        Ok(Self {
-            format,
-            width,
-            height,
-            mip_data,
-            bytes,
-        })
+        Ok(())
     }
 
     /// 单 mip RGBA8 便捷构造（PNG/`ImageData` 路径）。
@@ -215,6 +262,9 @@ impl TextureHandle {
 
 /// 校验 IBL 环境贴图（M5 批次 E）：单 mip RGBA16F equirect 数据。
 pub(crate) fn validate_environment_data(data: &TextureData) -> Result<(), String> {
+    if !data.is_valid() {
+        return Err("IBL 环境贴图数据无效：mip 布局越界或尺寸不匹配".to_string());
+    }
     if data.format != ImageFormat::R16G16B16A16Sfloat {
         return Err("IBL 环境贴图必须是 R16G16B16A16Sfloat".to_string());
     }
@@ -345,6 +395,53 @@ mod tests {
             err,
             TextureDataError::TooManyMips { count: 2, max: 1 }
         ));
+    }
+
+    #[test]
+    fn directly_constructed_invalid_texture_fails_is_valid() {
+        let data = TextureData {
+            format: ImageFormat::R8G8B8A8Unorm,
+            width: 4,
+            height: 4,
+            mip_data: vec![MipRange {
+                offset: usize::MAX - 3,
+                length: 4,
+            }],
+            bytes: vec![0; 64],
+        };
+        assert!(!data.is_valid());
+    }
+
+    #[test]
+    fn mip_range_overflow_is_an_error_not_a_panic() {
+        let err = TextureData::new(
+            ImageFormat::R8G8B8A8Unorm,
+            4,
+            4,
+            vec![MipRange {
+                offset: usize::MAX,
+                length: 64,
+            }],
+            vec![0; 64],
+        )
+        .unwrap_err();
+        assert!(matches!(err, TextureDataError::MipRangeOverflow { .. }));
+    }
+
+    #[test]
+    fn huge_dimensions_report_size_overflow() {
+        let err = TextureData::new(
+            ImageFormat::R16G16B16A16Sfloat,
+            u32::MAX,
+            u32::MAX,
+            vec![MipRange {
+                offset: 0,
+                length: usize::MAX,
+            }],
+            Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, TextureDataError::SizeOverflow { .. }));
     }
 
     #[test]

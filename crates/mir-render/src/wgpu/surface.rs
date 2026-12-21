@@ -14,9 +14,10 @@ use super::{PostTargets, WgpuCore};
 impl WgpuCore {
     /// 首次配置 surface：优先 sRGB 格式、Immediate 呈现模式与 Opaque alpha。
     pub(crate) fn configure_surface(&mut self, width: u32, height: u32) -> Result<(), String> {
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
+        // 最小化/`--width 0` 时尺寸为 0，而 SurfaceConfiguration 要求非零；
+        // 以 1x1 配置，恢复非零尺寸后由 `resize` 重新配置（config 始终存在）。
+        let width = width.max(1);
+        let height = height.max(1);
         let surface = self
             .surface
             .as_ref()
@@ -186,11 +187,11 @@ impl WgpuCore {
 
     /// 重建 M5 批次 D 的 SSAO / Bloom 目标与逐 pass bind group。
     fn recreate_post(&mut self, width: u32, height: u32) -> Result<(), String> {
+        // `PostTargets::bytes` 已包含全部后处理 UBO，不能再按缓冲区数量二次扣减。
         let old_bytes = self
             .post_targets
             .as_ref()
-            .map_or(0, |targets| targets.bytes)
-            + self.post_buffers.len() as u64 * POST_UBO_SIZE;
+            .map_or(0, |targets| targets.bytes);
         if old_bytes > 0 {
             self.track_free(old_bytes);
         }

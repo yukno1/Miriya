@@ -396,7 +396,11 @@ pub(crate) fn build_frame_graph_hdr(draws: &[DrawInstance]) -> RenderGraph {
 /// Bloom 上采样以加法混合写入独立的合成纹理（避免对已读 HDR 的二次写入数据流矛盾），
 /// tonemap 同时采样 HDR、Bloom 与 AO 后输出 swapchain。
 /// `bloom_levels` 由后端按分辨率给出，这里限制在 2..=6 防止异常输入产生超大图。
-pub(crate) fn build_frame_graph_post(draws: &[DrawInstance], bloom_levels: usize) -> RenderGraph {
+pub(crate) fn build_frame_graph_post(
+    draws: &[DrawInstance],
+    bloom_levels: usize,
+    shadows_enabled: bool,
+) -> RenderGraph {
     let bloom_levels = bloom_levels.clamp(2, 6);
     let mut graph = RenderGraph::new();
     let swapchain = graph.import_image(
@@ -406,9 +410,16 @@ pub(crate) fn build_frame_graph_post(draws: &[DrawInstance], bloom_levels: usize
     );
     let depth = graph.import_image("depth".to_string(), ImageLayout::DepthAttachment, None);
     // M5 批次 F：4 张级联阴影图由 wgpu 固定尺寸资源承载，图中仅声明数据流/执行序。
-    let shadow_maps: Vec<ResourceId> = (0..SHADOW_CASCADE_COUNT)
-        .map(|index| graph.transient_image(format!("shadow_map{index}"), ImageFormat::D32Sfloat))
-        .collect();
+    // 阴影关闭时不声明资源与 pass：否则每帧仍会多画 4 遍全场景。
+    let shadow_maps: Vec<ResourceId> = if shadows_enabled {
+        (0..SHADOW_CASCADE_COUNT)
+            .map(|index| {
+                graph.transient_image(format!("shadow_map{index}"), ImageFormat::D32Sfloat)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let hdr = graph.transient_image("hdr_color".to_string(), ImageFormat::R16G16B16A16Sfloat);
     let ao = graph.transient_image("ssao_target".to_string(), ImageFormat::R8G8B8A8Unorm);
     let ao_blur = graph.transient_image("ssao_blur_target".to_string(), ImageFormat::R8G8B8A8Unorm);
@@ -741,7 +752,24 @@ impl RenderGraph {
             })
             .collect();
         let mut last_write: Vec<Option<(Stages, Access)>> = vec![None; self.resources.len()];
-        let mut aspect_of: Vec<ImageAspect> = vec![ImageAspect::Color; self.resources.len()];
+        let mut last_was_write = vec![false; self.resources.len()];
+        // 首条 barrier 之前 aspect 也必须正确：深度图按资源类型预判，
+        // 否则首个 Undefined→DepthAttachment barrier 会按 Color aspect 生成。
+        let mut aspect_of: Vec<ImageAspect> = self
+            .resources
+            .iter()
+            .map(|desc| match &desc.kind {
+                ResourceKind::TransientImage { format } if *format == ImageFormat::D32Sfloat => {
+                    ImageAspect::Depth
+                }
+                ResourceKind::ImportedImage { initial, .. }
+                    if *initial == ImageLayout::DepthAttachment =>
+                {
+                    ImageAspect::Depth
+                }
+                _ => ImageAspect::Color,
+            })
+            .collect();
         let mut pre_pass_barriers = Vec::with_capacity(pass_order.len());
         for &pass_index in &pass_order {
             let mut barriers = Vec::new();
@@ -749,7 +777,10 @@ impl RenderGraph {
                 let Some(required) = usage.layout() else {
                     continue; // buffer 无布局。
                 };
-                if current_layout[resource.0] != required {
+                // 布局变化需要转换；同一资源的连续写（WAW）即使布局不变，
+                // 也必须生成执行/内存依赖 barrier（如 bloom_up 链）。
+                let write_after_write = usage.is_write() && last_was_write[resource.0];
+                if current_layout[resource.0] != required || write_after_write {
                     let (src_stage, src_access) =
                         last_write[resource.0].unwrap_or((Stages::TOP_OF_PIPE, Access::NONE));
                     let (dst_stage, dst_access) = usage.stage_access();
@@ -767,11 +798,11 @@ impl RenderGraph {
                 current_layout[resource.0] = required;
                 let (stage, access) = usage.stage_access();
                 last_write[resource.0] = Some((stage, access));
-                aspect_of[resource.0] = if matches!(usage, Usage::DepthWrite) {
-                    ImageAspect::Depth
-                } else {
-                    ImageAspect::Color
-                };
+                last_was_write[resource.0] = usage.is_write();
+                // 深度 aspect 一旦确定就保持不变：深度图转到 ShaderReadOnly 后仍是深度 aspect。
+                if matches!(usage, Usage::DepthWrite) {
+                    aspect_of[resource.0] = ImageAspect::Depth;
+                }
             }
             pre_pass_barriers.push(barriers);
         }
@@ -1227,7 +1258,7 @@ mod tests {
 
     #[test]
     fn post_graph_compiles_with_ssao_bloom_chain() {
-        let graph = build_frame_graph_post(&[], 3);
+        let graph = build_frame_graph_post(&[], 3, true);
         let compiled = graph.compile().expect("SSAO/Bloom 图应可编译");
         let names: Vec<&str> = compiled
             .pass_order
@@ -1288,7 +1319,7 @@ mod tests {
 
     #[test]
     fn post_graph_dot_contains_ssao_bloom_and_alias() {
-        let graph = build_frame_graph_post(&[], 3);
+        let graph = build_frame_graph_post(&[], 3, true);
         let compiled = graph.compile().expect("SSAO/Bloom 图应可编译");
         let dot = graph.dump_dot(&compiled);
         for name in [
@@ -1312,5 +1343,58 @@ mod tests {
         assert!(dot.contains("bloom_composite"));
         assert!(dot.contains("read(shader)"));
         assert!(dot.contains("alias:"));
+    }
+
+    #[test]
+    fn post_graph_omits_shadow_passes_when_disabled() {
+        let graph = build_frame_graph_post(&[], 3, false);
+        let compiled = graph.compile().expect("无阴影图应可编译");
+        let names: Vec<&str> = compiled
+            .pass_order
+            .iter()
+            .map(|id| graph.passes()[id.0].name.as_str())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("shadow_cascade")),
+            "阴影关闭时不应声明阴影 pass：{names:?}"
+        );
+        assert_eq!(names.first(), Some(&"main_geometry"));
+    }
+
+    #[test]
+    fn depth_barriers_use_depth_aspect() {
+        let graph = build_frame_graph_post(&[], 3, true);
+        let compiled = graph.compile().expect("SSAO/Bloom 图应可编译");
+        // 首个阴影 pass 的 Undefined → DepthAttachment barrier 必须按 Depth aspect 生成。
+        let first_barrier = compiled.pre_pass_barriers[0]
+            .iter()
+            .find(|barrier| barrier.dst_layout == ImageLayout::DepthAttachment)
+            .expect("阴影 pass 前应有深度附件 barrier");
+        assert_eq!(first_barrier.aspect, ImageAspect::Depth);
+        // 阴影图转到 ShaderReadOnly 后 aspect 仍为 Depth。
+        let main_barriers = &compiled.pre_pass_barriers[4];
+        assert!(
+            main_barriers.iter().any(|barrier| {
+                barrier.aspect == ImageAspect::Depth
+                    && barrier.dst_layout == ImageLayout::ShaderReadOnly
+            }),
+            "阴影图采样读 barrier 应保持 Depth aspect"
+        );
+    }
+
+    #[test]
+    fn same_layout_write_after_write_emits_barrier() {
+        let mut graph = RenderGraph::new();
+        let target = graph.transient_image("target".to_string(), ImageFormat::R16G16B16A16Sfloat);
+        graph.add_graphics_pass("first".to_string(), vec![target], None);
+        graph.add_graphics_pass("second".to_string(), vec![target], None);
+        let compiled = graph.compile().expect("同资源连续写应可编译");
+        assert_eq!(compiled.pass_order.len(), 2);
+        assert!(
+            compiled.pre_pass_barriers[1]
+                .iter()
+                .any(|barrier| barrier.resource == target),
+            "同布局 WAW 也必须生成 barrier"
+        );
     }
 }

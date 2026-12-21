@@ -242,16 +242,17 @@ impl VulkanCore {
         .map_err(|error| format!("创建材质描述符布局失败: {error}"))?;
         guard.material_set_layout = Some(material_set_layout);
 
-        // 池容量：每帧 1 个相机集合 + 每材质 1 个材质集合。
+        // 池容量：每帧 1 个相机集合 + MAX_MATERIALS 个用户材质集合 + 1 个默认材质集合。
         // 带 FREE_DESCRIPTOR_SET_BIT：材质销毁后描述符集经 DeletionQueue 归还复用。
+        let set_capacity = (MAX_FRAMES_IN_FLIGHT + MAX_MATERIALS + 1) as u32;
         let pool_sizes = [vk::DescriptorPoolSize {
             type_: vk::DescriptorType::UNIFORM_BUFFER,
-            descriptor_count: (MAX_FRAMES_IN_FLIGHT + MAX_MATERIALS) as u32,
+            descriptor_count: set_capacity,
         }];
         let pool_info = vk::DescriptorPoolCreateInfo::builder()
             .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
             .pool_sizes(&pool_sizes)
-            .max_sets((MAX_FRAMES_IN_FLIGHT + MAX_MATERIALS) as u32);
+            .max_sets(set_capacity);
         // SAFETY: 池大小与最大集合数有效。
         let descriptor_pool = unsafe { self.device.create_descriptor_pool(&pool_info, None) }
             .map_err(|error| format!("创建描述符池失败: {error}"))?;

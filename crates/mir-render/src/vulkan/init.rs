@@ -292,7 +292,7 @@ impl VulkanCore {
             pipeline_cache: None,
             frames: Vec::new(),
             frame_index: 0,
-            depth: None,
+            depths: Vec::new(),
             depth_format: None,
             swapchain_outdated: false,
             image_views: Vec::new(),
@@ -331,6 +331,7 @@ impl VulkanCore {
             timestamp_valid_bits,
             timestamp_period,
             last_pass_timings: Vec::new(),
+            ignored_feature_warned: false,
         })
     }
 }

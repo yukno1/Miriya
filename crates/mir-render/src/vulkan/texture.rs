@@ -54,6 +54,9 @@ impl VulkanCore {
     ///
     /// headless（无交换链/帧资源）同样可创建：设备与分配器均可用，销毁走立即释放。
     pub(crate) fn create_texture(&mut self, data: &TextureData) -> Result<TextureHandle, String> {
+        if !data.is_valid() {
+            return Err("纹理数据无效：mip 布局越界或尺寸不匹配".to_string());
+        }
         if self.textures.len() >= MAX_TEXTURES && !self.textures.has_free() {
             return Err(format!("纹理槽位已满（MAX_TEXTURES = {MAX_TEXTURES}）"));
         }
@@ -275,23 +278,34 @@ impl VulkanCore {
             })
             .collect();
 
-        let barrier = vk::ImageMemoryBarrier::builder()
+        let subresource = vk::ImageSubresourceRange::builder()
+            .aspect_mask(aspect)
+            .base_mip_level(0)
+            .level_count(mip_levels)
+            .base_array_layer(0)
+            .layer_count(1)
+            .build();
+        // 拷贝前：UNDEFINED → TRANSFER_DST_OPTIMAL（UNDEFINED 无需等待之前的访问）。
+        let to_transfer = vk::ImageMemoryBarrier::builder()
+            .src_access_mask(vk::AccessFlags::empty())
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(subresource)
+            .build();
+        // 拷贝后：TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL。
+        let to_shader = vk::ImageMemoryBarrier::builder()
             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
             .dst_access_mask(vk::AccessFlags::SHADER_READ)
-            .old_layout(vk::ImageLayout::UNDEFINED)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .image(image)
-            .subresource_range(
-                vk::ImageSubresourceRange::builder()
-                    .aspect_mask(aspect)
-                    .base_mip_level(0)
-                    .level_count(mip_levels)
-                    .base_array_layer(0)
-                    .layer_count(1)
-                    .build(),
-            )
+            .subresource_range(subresource)
             .build();
         let begin_info = vk::CommandBufferBeginInfo::builder()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -300,15 +314,24 @@ impl VulkanCore {
             self.device
                 .begin_command_buffer(self.transfer_command_buffer, &begin_info)
                 .map_err(|error| format!("开始纹理上传失败: {error}"))?;
+            let no_memory_barriers: [vk::MemoryBarrier; 0] = [];
+            let no_buffer_barriers: [vk::BufferMemoryBarrier; 0] = [];
+            self.device.cmd_pipeline_barrier(
+                self.transfer_command_buffer,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &no_memory_barriers,
+                &no_buffer_barriers,
+                &[to_transfer],
+            );
             self.device.cmd_copy_buffer_to_image(
                 self.transfer_command_buffer,
                 source,
                 image,
-                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &regions,
             );
-            let no_memory_barriers: [vk::MemoryBarrier; 0] = [];
-            let no_buffer_barriers: [vk::BufferMemoryBarrier; 0] = [];
             self.device.cmd_pipeline_barrier(
                 self.transfer_command_buffer,
                 vk::PipelineStageFlags::TRANSFER,
@@ -316,7 +339,7 @@ impl VulkanCore {
                 vk::DependencyFlags::empty(),
                 &no_memory_barriers,
                 &no_buffer_barriers,
-                &[barrier],
+                &[to_shader],
             );
             self.device
                 .end_command_buffer(self.transfer_command_buffer)
@@ -344,9 +367,9 @@ impl VulkanCore {
             // headless：无帧在飞行，上传路径已同步等待队列，立即释放安全。
             self.release_texture(texture);
         } else {
-            // 延迟回收（R-09）：绑定下一帧的 fence——其信号保证所有更早的
-            // 在飞提交已完成（队列操作按提交序完成）。
-            let fence = self.frames[self.frame_index].fence;
+            // 延迟回收（R-09）：绑定最近一次提交的 fence——其信号保证所有
+            // 可能引用该纹理的提交已完成（队列操作按提交序完成）。
+            let fence = self.latest_submission_fence();
             self.deletions.push(DeletionEntry {
                 fence,
                 buffers: Vec::new(),

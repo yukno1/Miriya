@@ -319,13 +319,17 @@ impl MemoryAllocator {
             }
             Stage::NewBlock => {
                 let memory = self.allocate_memory(block_size, type_index as u32)?;
-                let slot = self
-                    .buckets
-                    .get_mut(type_index)
-                    .ok_or_else(|| format!("memory type index 越界: {type_index}"))?;
-                let bucket = slot
-                    .as_mut()
-                    .ok_or_else(|| format!("memory type {type_index} 桶缺失"))?;
+                // 从这里起任何失败都必须归还刚分配的内存，避免泄漏。
+                let Some(slot) = self.buckets.get_mut(type_index) else {
+                    // SAFETY: memory 刚分配且未绑定任何资源。
+                    unsafe { self.device.free_memory(memory, None) };
+                    return Err(format!("memory type index 越界: {type_index}"));
+                };
+                let Some(bucket) = slot.as_mut() else {
+                    // SAFETY: memory 刚分配且未绑定任何资源。
+                    unsafe { self.device.free_memory(memory, None) };
+                    return Err(format!("memory type {type_index} 桶缺失"));
+                };
                 let mut block = MemoryBlock {
                     memory,
                     free: FreeList {
@@ -335,10 +339,11 @@ impl MemoryAllocator {
                         }],
                     },
                 };
-                let offset = block
-                    .free
-                    .try_alloc(size, alignment)
-                    .ok_or_else(|| "新块容量不足以容纳请求".to_string())?;
+                let Some(offset) = block.free.try_alloc(size, alignment) else {
+                    // SAFETY: memory 刚分配且未绑定任何资源。
+                    unsafe { self.device.free_memory(memory, None) };
+                    return Err("新块容量不足以容纳请求".to_string());
+                };
                 bucket.blocks.push(block);
                 let index = bucket.blocks.len() - 1;
                 self.allocated_bytes += size;

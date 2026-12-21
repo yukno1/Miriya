@@ -58,6 +58,9 @@ impl VulkanCore {
     }
 
     /// 创建（或重建）与当前交换链尺寸匹配的深度附件，并转入 `DEPTH_ATTACHMENT_OPTIMAL`。
+    ///
+    /// 每一帧在飞资源各持一张深度图：两帧共享单张深度图会在相邻提交间产生
+    /// WAW/WAR hazard，而图编译器只处理单提交内的布局转换。
     pub(super) fn create_depth_resources(&mut self) -> Result<(), String> {
         if self.surface.is_none() {
             return Ok(());
@@ -65,6 +68,25 @@ impl VulkanCore {
         self.destroy_depth_resources();
 
         let format = self.select_depth_format()?;
+        let mut depths = Vec::with_capacity(self.frames.len());
+        for _ in 0..self.frames.len() {
+            match self.create_depth_image(format) {
+                Ok(depth) => depths.push(depth),
+                Err(error) => {
+                    for depth in depths {
+                        self.release_depth_image(depth);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        self.depths = depths;
+        self.depth_format = Some(format);
+        Ok(())
+    }
+
+    /// 创建单张深度图像、绑定内存、建视图并转入深度布局；失败路径就地回收。
+    fn create_depth_image(&mut self, format: vk::Format) -> Result<DepthResources, String> {
         let extent = self.extent;
         let image_info = vk::ImageCreateInfo::builder()
             .image_type(vk::ImageType::_2D)
@@ -87,10 +109,17 @@ impl VulkanCore {
 
         // SAFETY: image 刚由本设备创建。
         let requirements = unsafe { self.device.get_image_memory_requirements(image) };
-        let memory_type = self.find_memory_type(
+        let memory_type = match self.find_memory_type(
             requirements.memory_type_bits,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )?;
+        ) {
+            Ok(memory_type) => memory_type,
+            Err(error) => {
+                // SAFETY: image 由本设备创建且尚未绑定。
+                unsafe { self.device.destroy_image(image, None) };
+                return Err(error);
+            }
+        };
         let allocation = self
             .allocator
             .alloc(
@@ -154,13 +183,11 @@ impl VulkanCore {
             return Err(error);
         }
 
-        self.depth = Some(DepthResources {
+        Ok(DepthResources {
             image,
             allocation,
             view,
-        });
-        self.depth_format = Some(format);
-        Ok(())
+        })
     }
 
     /// 一次性把深度图像从 `UNDEFINED` 转入 `DEPTH_ATTACHMENT_OPTIMAL`。
@@ -217,15 +244,20 @@ impl VulkanCore {
         Ok(())
     }
 
+    /// 立即销毁一张深度图的图像/视图并归还显存。
+    fn release_depth_image(&mut self, depth: DepthResources) {
+        // SAFETY: 深度资源由本对象创建；调用方保证 GPU 空闲或资源未被提交引用
+        // （仅在创建路径与 wait_idle 之后调用）。
+        unsafe {
+            self.device.destroy_image_view(depth.view, None);
+            self.device.destroy_image(depth.image, None);
+        }
+        self.allocator.free(&depth.allocation);
+    }
+
     pub(super) fn destroy_depth_resources(&mut self) {
-        if let Some(depth) = self.depth.take() {
-            // SAFETY: 深度资源由本对象创建；调用方保证 GPU 空闲或资源未被提交引用
-            // （仅在创建路径与 wait_idle 之后调用）。
-            unsafe {
-                self.device.destroy_image_view(depth.view, None);
-                self.device.destroy_image(depth.image, None);
-            }
-            self.allocator.free(&depth.allocation);
+        while let Some(depth) = self.depths.pop() {
+            self.release_depth_image(depth);
         }
     }
 }

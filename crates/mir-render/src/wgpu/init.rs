@@ -79,6 +79,7 @@ impl WgpuCore {
         } else {
             Features::IMMEDIATES
         };
+        let adapter_limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
             label: None,
             required_features,
@@ -86,6 +87,8 @@ impl WgpuCore {
                 max_immediate_size: PUSH_CONSTANT_SIZE,
                 // M5 批次 F：PBR 新增 set 4（CSM），默认 4 个 bind group 不够。
                 max_bind_groups: 5,
+                // 默认 8192 会让 16K equirect HDR / 大贴图在上传时被 wgpu 校验拒绝。
+                max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d,
                 ..Limits::default()
             },
             experimental_features: ExperimentalFeatures::default(),
