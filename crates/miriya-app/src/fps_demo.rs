@@ -9,9 +9,10 @@ use std::time::Duration;
 use miriya_engine::gameplay::{
     ControllerAction, GameMode, GameplayWorld, HudState, Pawn, SaveGame,
 };
-use miriya_engine::input::Vec2Axis;
 use miriya_engine::input::{
-    ActionKind, Binding, InputAction, InputMappingContext, KeyCode, MouseButton,
+    ActionKind, BOOST_ACTION, Binding, DAMAGE_ACTION, FIRE_ACTION, InputAction,
+    InputMappingContext, KeyCode, LOOK_ACTION, MOVE_ACTION, Modifier, MouseButton, RESPAWN_ACTION,
+    VERTICAL_ACTION, Vec2Axis,
 };
 use miriya_engine::math::Vec3;
 
@@ -24,11 +25,22 @@ pub struct FpsDemo {
     fire_cooldown: Duration,
     hud: HudState,
     hud_dirty: bool,
+    /// headless / 测试模式关闭存档读写，避免修改用户目录。
+    persistence_enabled: bool,
 }
 
 impl FpsDemo {
     /// 创建演示：注册 WASD 移动、鼠标视角、左键开火、F 受击、R 重开动作。
     pub fn new() -> Self {
+        Self::with_persistence(true)
+    }
+
+    /// 创建不读写用户存档的演示实例（headless 与单元测试使用）。
+    pub fn without_persistence() -> Self {
+        Self::with_persistence(false)
+    }
+
+    fn with_persistence(persistence_enabled: bool) -> Self {
         let mut game = GameplayWorld::new(
             miriya_engine::ecs::World::new(),
             GameMode {
@@ -43,9 +55,9 @@ impl FpsDemo {
         let (target, _) = game.spawn_pawn().expect("创建目标 Pawn 失败");
         game.possess(controller, player)
             .expect("占有玩家 Pawn 失败");
-        game.bind_action("move", ControllerAction::Move);
-        game.bind_action("look", ControllerAction::Look);
-        game.bind_action("fire", ControllerAction::Fire);
+        game.bind_action(MOVE_ACTION, ControllerAction::Move);
+        game.bind_action(LOOK_ACTION, ControllerAction::Look);
+        game.bind_action(FIRE_ACTION, ControllerAction::Fire);
 
         let hud = HudState::capture(&game, 30);
         Self {
@@ -56,13 +68,14 @@ impl FpsDemo {
             fire_cooldown: Duration::ZERO,
             hud,
             hud_dirty: true,
+            persistence_enabled,
         }
     }
 
     /// 在引擎上下文中注册语义动作映射。
     pub fn register_actions(&self, mapping: &mut InputMappingContext) {
         mapping.add_action(
-            InputAction::new("move", ActionKind::Axis2D)
+            InputAction::new(MOVE_ACTION, ActionKind::Axis2D)
                 .with_binding(Binding::KeyPair {
                     negative: KeyCode::A,
                     positive: KeyCode::D,
@@ -73,13 +86,34 @@ impl FpsDemo {
                 }),
         );
         mapping.add_action(
-            InputAction::new("look", ActionKind::Axis2D)
+            InputAction::new(LOOK_ACTION, ActionKind::Axis2D)
                 .with_binding(Binding::MouseDelta(Vec2Axis::X))
                 .with_binding(Binding::MouseDelta(Vec2Axis::Y)),
         );
         mapping.add_action(
-            InputAction::new("fire", ActionKind::Digital)
+            InputAction::new(FIRE_ACTION, ActionKind::Digital)
                 .with_binding(Binding::Mouse(MouseButton::Left)),
+        );
+        mapping.add_action(
+            InputAction::new(VERTICAL_ACTION, ActionKind::Axis).with_binding(Binding::KeyPair {
+                negative: KeyCode::Q,
+                positive: KeyCode::E,
+            }),
+        );
+        mapping.add_action(
+            InputAction::new(BOOST_ACTION, ActionKind::Digital)
+                .with_binding(Binding::Key(KeyCode::ShiftLeft))
+                .with_binding(Binding::Key(KeyCode::ShiftRight)),
+        );
+        mapping.add_action(
+            InputAction::new(DAMAGE_ACTION, ActionKind::Digital)
+                .with_binding(Binding::Key(KeyCode::F))
+                .with_modifier(Modifier::Tap),
+        );
+        mapping.add_action(
+            InputAction::new(RESPAWN_ACTION, ActionKind::Digital)
+                .with_binding(Binding::Key(KeyCode::R))
+                .with_modifier(Modifier::Tap),
         );
     }
 
@@ -94,14 +128,19 @@ impl FpsDemo {
     /// 每帧推进闭环：`dt` 用于开火冷却；开火命中目标得分，F 受击死亡，R 重开。
     ///
     /// 返回本帧需要上层展示的 HUD 文本（发生变化时）。
-    pub fn update(&mut self, input: &miriya_engine::input::InputState, dt: f32) -> Option<String> {
+    pub fn update(
+        &mut self,
+        mapping: &InputMappingContext,
+        input: &miriya_engine::input::InputState,
+        dt: f32,
+    ) -> Option<String> {
         self.fire_cooldown = self
             .fire_cooldown
             .checked_sub(Duration::from_secs_f32(dt.max(0.0)))
             .unwrap_or(Duration::ZERO);
 
-        let fire = self.game.route_action("fire").is_ok()
-            && input.is_mouse_down(MouseButton::Left)
+        let fire = self.game.route_action(FIRE_ACTION).is_ok()
+            && mapping.is_active(FIRE_ACTION, input)
             && self.fire_cooldown.is_zero()
             && self.ammo > 0;
         if fire {
@@ -119,14 +158,14 @@ impl FpsDemo {
         }
 
         // F：玩家受致命伤 → 死亡（不自动重生，重开由 R 控制）；R：重生（重开）。
-        if input.just_pressed(KeyCode::F) {
+        if mapping.is_active(DAMAGE_ACTION, input) {
             let player = self.player();
             if let Some(mut pawn) = self.game.world_mut().get_mut::<Pawn>(player) {
                 pawn.apply_damage(1000.0);
             }
             self.hud_dirty = true;
         }
-        if input.just_pressed(KeyCode::R) {
+        if mapping.is_active(RESPAWN_ACTION, input) {
             let _ = self.game.respawn(self.controller);
             self.ammo = 30;
             self.hud_dirty = true;
@@ -174,6 +213,9 @@ impl FpsDemo {
 
     /// 保存当前状态到默认槽位（创建目录；失败仅报告不中断游戏）。
     pub fn save_slot(&self) {
+        if !self.persistence_enabled {
+            return;
+        }
         let path = miriya_engine::gameplay::default_slot();
         if let Some(parent) = path.parent()
             && let Err(error) = std::fs::create_dir_all(parent)
@@ -189,6 +231,9 @@ impl FpsDemo {
 
     /// 尝试从默认槽位恢复状态；无存档时静默跳过。
     pub fn load_slot(&mut self) {
+        if !self.persistence_enabled {
+            return;
+        }
         let path = miriya_engine::gameplay::default_slot();
         match SaveGame::load_from_file(&path) {
             Ok(save) => save.apply(&mut self.game),
@@ -215,16 +260,18 @@ mod tests {
         let mut input = miriya_engine::input::InputState::default();
         input.press(KeyCode::W);
         input.press_mouse(MouseButton::Left);
-        assert_eq!(mapping.axis2d("move", &input).y, 1.0);
-        assert!(mapping.is_active("fire", &input));
+        assert_eq!(mapping.axis2d(MOVE_ACTION, &input).y, 1.0);
+        assert!(mapping.is_active(FIRE_ACTION, &input));
     }
 
     #[test]
     fn fire_scores_and_reloads_target() {
-        let mut demo = FpsDemo::new();
+        let mut demo = FpsDemo::without_persistence();
+        let mut mapping = InputMappingContext::new();
+        demo.register_actions(&mut mapping);
         let mut input = miriya_engine::input::InputState::default();
         input.press_mouse(MouseButton::Left);
-        let line = demo.update(&input, 0.2).expect("开火应更新 HUD");
+        let line = demo.update(&mapping, &input, 0.2).expect("开火应更新 HUD");
         assert!(line.contains("AMMO: 29"));
         assert!(line.contains("SCORE: 1"));
         assert!(
@@ -237,15 +284,18 @@ mod tests {
 
     #[test]
     fn death_and_respawn_closed_loop() {
-        let mut demo = FpsDemo::new();
+        let mut demo = FpsDemo::without_persistence();
+        let mut mapping = InputMappingContext::new();
+        demo.register_actions(&mut mapping);
         let mut input = miriya_engine::input::InputState::default();
         input.press(KeyCode::F);
-        demo.update(&input, 0.016);
+        demo.update(&mapping, &input, 0.016);
         assert_eq!(demo.hud.status, "DEAD");
 
         input.release(KeyCode::F);
+        input.end_frame();
         input.press(KeyCode::R);
-        demo.update(&input, 0.016);
+        demo.update(&mapping, &input, 0.016);
         assert_eq!(demo.hud.status, "ALIVE");
         assert_eq!(demo.hud.ammo, "AMMO: 30");
     }

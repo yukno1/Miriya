@@ -346,7 +346,7 @@ impl VulkanCore {
             .push_next(&mut rendering_info)
             .build();
         // SAFETY: 所有状态结构与着色器模块均有效；使用动态渲染无需 render pass。
-        // pipeline_cache 可能是 null（缓存创建失败时降级），对驱动同样合法。
+        // SAFETY: pipeline_cache 可能是 null（缓存创建失败时降级），对驱动同样合法。
         let pipelines = unsafe {
             self.device
                 .create_graphics_pipelines(pipeline_cache, &[create_info], None)
@@ -394,7 +394,7 @@ impl VulkanCore {
         }
         if let Some(resources) = self.pipeline.take() {
             // SAFETY: 这些对象由本对象创建且尚未销毁；调用方保证 GPU 已空闲。
-            // 相机 UBO 属于每帧资源，随帧资源销毁，不在这里释放。
+            // SAFETY: 相机 UBO 属于每帧资源，随帧资源销毁，不在这里释放。
             unsafe {
                 self.device.destroy_pipeline(resources.pipeline, None);
                 self.device.destroy_pipeline_layout(resources.layout, None);

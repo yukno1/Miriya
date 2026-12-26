@@ -2,6 +2,8 @@
 //!
 //! 只产出 CPU 侧纯数据；GPU 纹理创建由 `mir-render` 完成（应用层负责转换为 `TextureData`）。
 
+#![forbid(unsafe_code)]
+
 mod hdr;
 mod ktx2;
 mod png;

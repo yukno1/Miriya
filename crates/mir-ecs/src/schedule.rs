@@ -136,7 +136,12 @@ impl Schedule {
     fn run_stage(&mut self, world: &mut World, stage: SystemStage, dt: f32) -> Result<()> {
         for (registered_stage, system) in &mut self.systems {
             if *registered_stage == stage {
-                system.run(world, dt)?;
+                system.run(world, dt).map_err(|error| {
+                    crate::EcsError::Component(format!(
+                        "系统 {} 在阶段 {stage:?} 失败：{error}",
+                        system.name()
+                    ))
+                })?;
             }
         }
         Ok(())
@@ -228,6 +233,12 @@ mod tests {
         });
         let mut world = World::new();
         let result = schedule.run(&mut world, Duration::ZERO);
-        assert!(result.is_err());
+        let message = result.expect_err("系统错误应冒泡").to_string();
+        assert!(message.contains("系统"), "应包含系统名：{message}");
+        assert!(message.contains("Update"), "应包含阶段：{message}");
+        assert!(
+            message.contains("intentional failure"),
+            "应保留原始错误：{message}"
+        );
     }
 }

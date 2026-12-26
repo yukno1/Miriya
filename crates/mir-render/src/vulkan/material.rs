@@ -42,6 +42,8 @@ impl VulkanCore {
         let bytes = material_data_bytes(data);
         // 写入参数：HOST_COHERENT 无需 flush；dedicated 整块保证 map/unmap 不影响
         // 同块内的 staging 等其他子分配（unmap_memory 按整个 DeviceMemory 生效）。
+        // SAFETY: buffer 由本对象创建且处于活跃状态；映射范围在分配尺寸内，
+        // SAFETY: HOST_COHERENT 内存无需手工 flush。
         let mapped = unsafe {
             self.device.map_memory(
                 buffer.allocation.memory,
@@ -51,6 +53,8 @@ impl VulkanCore {
             )
         };
         match mapped {
+            // SAFETY: map_memory 成功返回指向分配区间的有效指针；bytes 长度与
+            // SAFETY: 请求的 MATERIAL_UBO_SIZE 一致，拷贝后立即 unmap。
             Ok(mapped) => unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.cast::<u8>(), bytes.len());
                 self.device.unmap_memory(buffer.allocation.memory);

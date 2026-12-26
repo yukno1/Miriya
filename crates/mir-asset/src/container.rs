@@ -104,7 +104,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
         .map_err(|error| AssetError::Corrupt(format!("容器头损坏：{error}")))?;
     header.validate()?;
 
-    let mut payload = Vec::with_capacity(header.uncompressed_len as usize);
+    let uncompressed_len = decode_payload_len(&header, rest.len())?;
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(uncompressed_len)
+        .map_err(|_| AssetError::Corrupt("容器分配失败".to_string()))?;
     for _ in 0..header.block_count {
         if rest.len() < 4 {
             return Err(AssetError::Corrupt("块长度字段被截断".to_string()));
@@ -116,6 +120,12 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
         }
         let block = zstd::bulk::decompress(&rest[..length], BLOCK_SIZE)
             .map_err(|error| AssetError::Decode(format!("zstd 解压失败：{error}")))?;
+        let next_len = payload.len().saturating_add(block.len());
+        if next_len > uncompressed_len {
+            return Err(AssetError::Corrupt(format!(
+                "解压长度超过头部声明：声明 {uncompressed_len}，至少 {next_len}"
+            )));
+        }
         payload.extend_from_slice(&block);
         rest = &rest[length..];
     }
@@ -134,6 +144,27 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
         return Err(AssetError::Corrupt("容器尾部存在多余字节".to_string()));
     }
     Ok(payload)
+}
+
+fn decode_payload_len(header: &ContainerHeader, rest_len: usize) -> Result<usize> {
+    let expected_blocks = header.uncompressed_len.div_ceil(BLOCK_SIZE as u64);
+    if u64::from(header.block_count) != expected_blocks {
+        return Err(AssetError::Corrupt(format!(
+            "块数与未压缩长度不匹配：block_count {}，期望 {expected_blocks}",
+            header.block_count
+        )));
+    }
+    let uncompressed_len = usize::try_from(header.uncompressed_len)
+        .map_err(|_| AssetError::Corrupt("容器未压缩长度超出当前平台".to_string()))?;
+    let length_table = u64::from(header.block_count)
+        .checked_mul(4)
+        .ok_or_else(|| AssetError::Corrupt("块长度表溢出".to_string()))?;
+    if length_table > rest_len as u64 {
+        return Err(AssetError::Corrupt(format!(
+            "块长度表被截断：需要 {length_table} 字节，剩余 {rest_len}"
+        )));
+    }
+    Ok(uncompressed_len)
 }
 
 #[cfg(test)]
@@ -170,6 +201,40 @@ mod tests {
                 expected: 1,
                 actual: 999
             })
+        ));
+    }
+
+    fn header_with_payload(block_count: u32, uncompressed_len: u64, compressed: &[u8]) -> Vec<u8> {
+        let header = ContainerHeader::current(block_count, uncompressed_len, 0);
+        let mut bytes = postcard::to_allocvec(&header).unwrap();
+        bytes.extend_from_slice(compressed);
+        bytes
+    }
+
+    #[test]
+    fn roundtrip_empty_payload() {
+        let bytes = encode(&[]).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn malformed_layout_headers_are_rejected() {
+        let huge_len = header_with_payload(1, u64::MAX, &0_u32.to_le_bytes());
+        assert!(matches!(decode(&huge_len), Err(AssetError::Corrupt(_))));
+
+        let one_tib = header_with_payload(1, 1_u64 << 40, &0_u32.to_le_bytes());
+        assert!(matches!(decode(&one_tib), Err(AssetError::Corrupt(_))));
+
+        let missing_blocks = header_with_payload(u32::MAX, 1, &[]);
+        assert!(matches!(
+            decode(&missing_blocks),
+            Err(AssetError::Corrupt(_))
+        ));
+
+        let truncated_length = header_with_payload(1, 1, &[1, 2]);
+        assert!(matches!(
+            decode(&truncated_length),
+            Err(AssetError::Corrupt(_))
         ));
     }
 }

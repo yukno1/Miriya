@@ -2,6 +2,8 @@
 //!
 //! 负载格式由调用方定义（`SceneSnapshot` 等），本 crate 只负责版本校验与 postcard 编解码。
 
+#![forbid(unsafe_code)]
+
 mod versioned;
 
 pub use versioned::{

@@ -224,7 +224,8 @@ impl RenderContext {
     /// 使用窗口初始化：按偏好候选顺序创建后端与 surface/交换链。
     ///
     /// `display` / `window` 由 `mir-window` 的 raw-window-handle 提供；
-    /// 窗口必须比 [`RenderContext`] 活得更久（surface 在 Drop 时才销毁）。
+    /// 窗口销毁前必须调用 [`RenderContext::release_window_surface`]，surface/交换链
+    /// 不再依赖已失效的 raw handle。
     pub fn init_with_window(
         &mut self,
         display: &dyn HasDisplayHandle,
@@ -501,6 +502,16 @@ impl RenderContext {
             backend.wait_for_gpu();
         }
     }
+
+    /// 窗口销毁前释放 surface / 交换链等窗口相关资源（F3）。
+    ///
+    /// 必须在 raw-window-handle 仍有效时调用；设备、队列与内容资源保留，
+    /// 之后 `resize`/`end_frame` 在无 surface 时为空操作。headless 路径为幂等空操作。
+    pub fn release_window_surface(&mut self) {
+        if let Some(backend) = self.backend.as_mut() {
+            backend.release_surface();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -665,6 +676,21 @@ mod tests {
         ));
         context.begin_frame([0.0, 0.0, 0.0, 1.0]);
         context.end_frame();
+    }
+
+    #[test]
+    fn release_window_surface_is_safe_without_backend_or_after_headless_init() {
+        let mut context = RenderContext::new(320, 200);
+        context.release_window_surface();
+        assert_eq!(context.status(), &RendererStatus::Uninitialized);
+
+        context.init();
+        context.release_window_surface();
+        context.release_window_surface();
+        context.resize(640, 480);
+        context.begin_frame([0.0, 0.0, 0.0, 1.0]);
+        context.end_frame();
+        assert_eq!(context.size(), (640, 480));
     }
 
     #[test]

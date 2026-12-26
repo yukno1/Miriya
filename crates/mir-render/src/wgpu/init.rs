@@ -176,7 +176,7 @@ impl WgpuCore {
             .window_handle()
             .map_err(|error| RenderInitError::Surface(error.to_string()))?;
         // SAFETY: 调用方保证窗口与 display 至少存活到 WgpuCore 被销毁；
-        // raw handle 仅用于创建 surface，wgpu 不会在此处取得所有权。
+        // SAFETY: raw handle 仅用于创建 surface，wgpu 不会在此处取得所有权。
         let surface = unsafe {
             instance.create_surface_unsafe(SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(display_handle.as_raw()),

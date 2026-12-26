@@ -1,5 +1,7 @@
 //! Cook：校验源资产并封装为版本化 `.miasset`（M4）。
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

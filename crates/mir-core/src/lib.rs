@@ -1,5 +1,7 @@
 //! 引擎核心：主循环与生命周期。
 
+#![forbid(unsafe_code)]
+
 pub mod time;
 
 use std::time::Instant;
@@ -41,7 +43,10 @@ impl Default for EngineConfig {
 
 /// 应用状态 trait，由 app 层实现，引擎在主循环中回调。
 pub trait AppState {
-    /// 引擎启动后调用一次。
+    /// 引擎启动时调用一次。
+    ///
+    /// 窗口模式下在窗口/渲染器初始化尝试之后调用（失败时随后请求退出）；
+    /// headless 模式下在 `renderer.init()` 之后调用。因此实现可安全创建 GPU 资源。
     fn on_start(&mut self, _ctx: &mut EngineContext) {}
     /// 每帧逻辑更新。
     fn on_update(&mut self, _ctx: &mut EngineContext, _dt: f32) {}
@@ -192,14 +197,36 @@ struct FrameDriver<'a> {
     config: EngineConfig,
     ctx: EngineContext,
     app: &'a mut dyn AppState,
+    started: bool,
+}
+
+impl FrameDriver<'_> {
+    /// 保证 `AppState::on_start` 在生命周期内只调用一次。
+    fn ensure_started(&mut self) {
+        if !self.started {
+            self.started = true;
+            self.app.on_start(&mut self.ctx);
+        }
+    }
+
+    /// 渲染初始化结果落地后的统一生命周期推进：先调用 `on_start`，
+    /// 若初始化失败再请求退出，保证 `on_start -> on_exit` 成对。
+    fn finish_renderer_init(&mut self, result: Result<(), mir_render::RenderInitError>) {
+        let failed = result.is_err();
+        if let Err(error) = result {
+            eprintln!("渲染初始化失败：{error}");
+        }
+        self.ensure_started();
+        if failed {
+            self.ctx.request_exit();
+        }
+    }
 }
 
 impl WindowApp for FrameDriver<'_> {
     fn on_window_created(&mut self, window: &mir_window::Window) {
-        if let Err(error) = self.ctx.renderer.init_with_window(window, window) {
-            eprintln!("渲染初始化失败：{error}");
-            self.ctx.request_exit();
-        }
+        let result = self.ctx.renderer.init_with_window(window, window);
+        self.finish_renderer_init(result);
     }
 
     fn on_event(&mut self, event: WindowEvent) {
@@ -207,7 +234,7 @@ impl WindowApp for FrameDriver<'_> {
     }
 
     fn on_window_destroyed(&mut self) {
-        self.ctx.renderer.wait_for_gpu();
+        self.ctx.renderer.release_window_surface();
     }
 
     fn on_frame(&mut self, window: &mir_window::Window) {
@@ -248,13 +275,16 @@ impl Engine {
     }
 
     /// 打开窗口并运行主循环，直到应用请求退出或窗口关闭。
+    ///
+    /// 生命周期顺序：窗口创建 → 渲染器初始化（失败也继续）→ `on_start` 一次 →
+    /// 逐帧回调 → 窗口销毁前释放 surface → `on_exit`。
     pub fn run(&self, app: &mut dyn AppState) {
         let mut driver = FrameDriver {
             config: self.config.clone(),
             ctx: make_context(&self.config),
             app,
+            started: false,
         };
-        driver.app.on_start(&mut driver.ctx);
 
         let window_config = mir_window::WindowConfig {
             title: self.config.title.clone(),
@@ -263,11 +293,15 @@ impl Engine {
         };
         mir_window::run(window_config, &mut driver);
 
+        // 极端情况下事件循环未创建窗口便返回：补调 on_start，保持与 on_exit 成对。
+        driver.ensure_started();
         driver.app.on_exit(&mut driver.ctx);
         driver.ctx.assets.shutdown();
     }
 
     /// 无窗口运行指定帧数（headless 测试用）；不创建事件循环。
+    ///
+    /// 在 `renderer.init()` 之后调用一次 `on_start`，结束时调用 `on_exit`。
     pub fn run_headless(&self, app: &mut dyn AppState, frames: u64) {
         let mut ctx = make_context(&self.config);
         ctx.renderer.init();
@@ -338,6 +372,35 @@ mod tests {
         assert!(app.exited);
         assert_eq!(app.updates, 1000);
         assert_eq!(app.renders, 1000);
+    }
+
+    #[test]
+    fn frame_driver_calls_on_start_once_and_requests_exit_on_init_failure() {
+        struct StartCounter(usize);
+        impl AppState for StartCounter {
+            fn on_start(&mut self, _ctx: &mut EngineContext) {
+                self.0 += 1;
+            }
+        }
+
+        let config = EngineConfig::default();
+        let mut app = StartCounter(0);
+        let ctx = make_context(&config);
+        let mut driver = FrameDriver {
+            config,
+            ctx,
+            app: &mut app,
+            started: false,
+        };
+        driver.finish_renderer_init(Err(mir_render::RenderInitError::Wgpu(
+            "injected".to_string(),
+        )));
+        assert!(driver.started);
+        assert!(driver.ctx.renderer.exit_requested);
+        // 第二次调用不应重复触发 on_start。
+        driver.ensure_started();
+        drop(driver);
+        assert_eq!(app.0, 1);
     }
 
     #[test]

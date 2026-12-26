@@ -18,6 +18,8 @@
 //! 本 crate 将它们统一重新导出，应用层只需依赖 `miriya-engine`；
 //! 需要精细控制依赖时也可以直接引用子 crate。
 
+#![forbid(unsafe_code)]
+
 pub use mir_asset as asset;
 pub use mir_core as core;
 pub use mir_ecs as ecs;

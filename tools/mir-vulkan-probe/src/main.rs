@@ -84,7 +84,9 @@ impl ProbeApp {
         // SAFETY: 从系统路径加载标准 Vulkan loader，生命周期覆盖整个探测过程。
         let loader = unsafe { LibloadingLoader::new(LIBRARY) }
             .map_err(|e| format!("加载 {LIBRARY} 失败: {e}"))?;
+        // SAFETY: 已成功加载的 Vulkan loader 生命周期覆盖本次 Entry 构造。
         let entry =
+        // SAFETY: 已成功加载的 Vulkan loader 生命周期覆盖本次 Entry 构造。
             unsafe { Entry::new(loader) }.map_err(|e| format!("初始化 Vulkan Entry 失败: {e}"))?;
         let version = entry
             .version()
@@ -115,11 +117,13 @@ impl ProbeApp {
         let info = vk::InstanceCreateInfo::builder()
             .application_info(&app_info)
             .enabled_extension_names(&required);
+        // SAFETY: info/required 在调用期间有效，loader 已初始化。
         let instance = unsafe { entry.create_instance(&info, None) }
             .map_err(|e| format!("创建 Instance 失败: {e}"))?;
         self.report.instance_created = true;
 
         // 5) 创建 surface（验证 rwh 0.6 桥接）
+        // SAFETY: instance 与 window 均有效，窗口句柄覆盖探测流程。
         let surface = unsafe { vulkan_window::create_surface(&instance, &window, &window) }
             .map_err(|e| format!("创建 surface 失败: {e}"))?;
         self.report.surface_created = true;
@@ -132,17 +136,21 @@ impl ProbeApp {
         for device in devices {
             // SAFETY: device 来自本 instance 的有效枚举结果。
             let props = unsafe { instance.get_physical_device_properties(device) };
+            // SAFETY: device_name 是 Vulkan 保证的固定 NUL 结尾数组。
             let name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
                 .to_string_lossy()
                 .to_string();
             let api_ok = props.api_version >= vk::make_version(1, 3, 0);
             // SAFETY: device 有效。
+            // SAFETY: device 来自本 instance 的有效枚举结果。
             let queue_families =
+            // SAFETY: device 来自本 instance 的有效枚举结果。
                 unsafe { instance.get_physical_device_queue_family_properties(device) };
             let graphics = queue_families
                 .iter()
                 .position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS));
             let present = queue_families.iter().enumerate().find_map(|(i, _)| {
+                // SAFETY: device 有效、i 在该设备队列族范围内、surface 有效。
                 let supported = unsafe {
                     instance.get_physical_device_surface_support_khr(device, i as u32, surface)
                 };
@@ -161,12 +169,15 @@ impl ProbeApp {
             chosen.ok_or_else(|| "没有找到同时支持图形与呈现队列的物理设备".to_string())?;
 
         // 7) 查询 surface 格式与呈现模式（交换链前置条件）
+        // SAFETY: physical_device 与 surface 取自本实例的有效对象。
         let formats =
+        // SAFETY: physical_device 与 surface 取自本实例的有效对象。
             unsafe { instance.get_physical_device_surface_formats_khr(physical_device, surface) }
                 .map_err(|e| format!("查询 surface 格式失败: {e}"))?;
         if let Some(format) = formats.first() {
             self.report.surface_format = format!("{:?}", format.format);
         }
+        // SAFETY: 同上，physical_device 与 surface 均有效。
         let present_modes = unsafe {
             instance.get_physical_device_surface_present_modes_khr(physical_device, surface)
         }
@@ -195,10 +206,12 @@ impl ProbeApp {
         let device_info = vk::DeviceCreateInfo::builder()
             .queue_create_infos(&queue_infos)
             .enabled_extension_names(&device_extensions);
+        // SAFETY: physical_device 有效，queue_infos 与 device_extensions 在调用期间有效。
         let device = unsafe { instance.create_device(physical_device, &device_info, None) }
             .map_err(|e| format!("创建逻辑设备失败: {e}"))?;
 
         // 清理：surface → device → instance；窗口由 winit 析构
+        // SAFETY: 各对象由本函数创建且从未移交所有权；先销毁子对象再销毁父对象。
         unsafe {
             instance.destroy_surface_khr(surface, None);
             device.destroy_device(None);

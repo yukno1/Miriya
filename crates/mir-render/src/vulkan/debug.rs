@@ -37,6 +37,7 @@ fn debug_messenger_create_info() -> vk::DebugUtilsMessengerCreateInfoEXT {
 }
 
 /// 安全读取校验层回调中的 C 字符串；调用方需保证指针有效或以空指针表示缺省。
+// SAFETY: 调用方保证 `ptr` 为空指针或有效的 NUL 结尾字符串。
 unsafe fn debug_cstr(ptr: *const c_char, fallback: &str) -> String {
     if ptr.is_null() {
         fallback.to_string()
@@ -48,6 +49,7 @@ unsafe fn debug_cstr(ptr: *const c_char, fallback: &str) -> String {
     }
 }
 
+// SAFETY: Vulkan 校验层以有效回调数据调用本函数；所有指针在回调期间有效。
 unsafe extern "system" fn debug_callback(
     severity: vk::DebugUtilsMessageSeverityFlagsEXT,
     message_types: vk::DebugUtilsMessageTypeFlagsEXT,
@@ -59,7 +61,9 @@ unsafe extern "system" fn debug_callback(
     }
     // SAFETY: 回调数据由 Vulkan 校验层提供，调用期间有效。
     let data = unsafe { &*data };
+    // SAFETY: message_id_name 由校验层提供，非空且为 NUL 结尾或为空指针。
     let id = unsafe { debug_cstr(data.message_id_name, "unknown") };
+    // SAFETY: message 字段同理由校验层保证有效或为空指针。
     let message = unsafe { debug_cstr(data.message, "") };
     let mut object_names = Vec::new();
     if !data.objects.is_null() && data.object_count > 0 {
@@ -67,6 +71,7 @@ unsafe extern "system" fn debug_callback(
         let objects =
             unsafe { std::slice::from_raw_parts(data.objects, data.object_count as usize) };
         for object in objects.iter().take(4) {
+            // SAFETY: 每个 object 来自已验证的 objects 切片，名称字段语义同上。
             let name = unsafe { debug_cstr(object.object_name, "unnamed") };
             object_names.push(format!(
                 "{:?}:{}:{}",

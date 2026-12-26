@@ -17,6 +17,8 @@
 //!
 //! 实现 [`Log`] trait 并通过 [`set_logger`] 注册即可替换控制台输出。
 
+#![forbid(unsafe_code)]
+
 pub mod level;
 pub mod logger;
 pub mod record;

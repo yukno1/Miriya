@@ -112,7 +112,7 @@ impl MaterialHandle {
 /// 尾部纹理句柄是运行时 GPU 引用，不属于 std140 参数布局（M5 批次 B）。
 pub(crate) fn material_data_bytes(data: &MaterialData) -> &[u8] {
     // SAFETY: `MaterialData` 为 repr(C)，前 48 字节全部是 f32（含占位字段），
-    // 无隐式填充；u8 对齐要求更低，按字节读取是合法的。
+    // SAFETY: 无隐式填充；u8 对齐要求更低，按字节读取是合法的。
     unsafe {
         std::slice::from_raw_parts(
             (data as *const MaterialData).cast::<u8>(),

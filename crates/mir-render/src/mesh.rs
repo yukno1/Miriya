@@ -32,7 +32,7 @@ impl Vertex {
 /// 顶点切片 → 字节视图（用于上传到 GPU）。
 pub(crate) fn vertices_as_bytes(vertices: &[Vertex]) -> &[u8] {
     // SAFETY: `Vertex` 为 repr(C) 且只含 f32，无填充、大小 = 36；
-    // u8 对齐要求更低，按字节读取整个切片是合法的。
+    // SAFETY: u8 对齐要求更低，按字节读取整个切片是合法的。
     unsafe {
         std::slice::from_raw_parts(
             vertices.as_ptr().cast::<u8>(),

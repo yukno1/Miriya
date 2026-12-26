@@ -3,6 +3,8 @@
 //! winit 类型被隔离在 crate 内部；引擎层只消费 [`event::WindowEvent`]，
 //! 并通过 [`WindowApp`] / [`run`] 驱动帧循环。
 
+#![forbid(unsafe_code)]
+
 mod event;
 
 pub use event::{ButtonState, WindowEvent};
@@ -40,7 +42,10 @@ impl Default for WindowConfig {
 pub trait WindowApp {
     /// 窗口创建完成后调用一次，供渲染层创建 surface/交换链。
     fn on_window_created(&mut self, _window: &Window) {}
-    /// 窗口即将销毁时调用一次，供渲染层在窗口句柄仍有效时等待 GPU 完成。
+    /// 窗口即将销毁时调用一次，此时 raw-window-handle 仍有效。
+    ///
+    /// 渲染层应在此释放 surface/交换链等窗口相关资源，避免窗口销毁后
+    /// 仍有对象引用失效的窗口句柄。
     fn on_window_destroyed(&mut self) {}
     /// 处理一个窗口事件。
     fn on_event(&mut self, event: WindowEvent);
@@ -145,7 +150,7 @@ impl<A: WindowApp> ApplicationHandler for Runner<'_, A> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // 此时窗口与 raw handle 仍然有效，渲染层可安全等待在飞帧完成。
+        // 此时窗口与 raw handle 仍然有效：渲染层可安全等待在飞帧并释放 surface。
         self.app.on_window_destroyed();
         self.window = None;
     }

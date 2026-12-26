@@ -1,8 +1,8 @@
 //! 纹理纯数据与句柄（M5 批次 A，R-01）。
 //!
-//! 渲染层只接受纯数据（ADR-0012）：应用层从 `mir-image` 的 `ImageData`（RGBA8 单 mip）
-//! 或 `Ktx2Data`（多 mip，含层级元数据）转换为 [`TextureData`] 后调用
-//! `RenderContext::create_texture`；GPU 上传细节见 `vulkan::texture`。
+//! 渲染层只接受纯数据（ADR-0012）：`ImageData`（RGBA8 单 mip）走 `from_rgba8`，
+//! `Ktx2Data`（多 mip，含层级元数据）由 `mir-asset::texture_data_from_ktx2` 转换后
+//! 调用 `RenderContext::create_texture`；GPU 上传细节见 `vulkan::texture`。
 //!
 //! [`ImageFormat`] 是全 crate 唯一的图像格式来源（RenderGraph transient 声明
 //! 与纹理上传共用，避免双枚举漂移）。
@@ -110,6 +110,20 @@ pub enum TextureDataError {
         level: usize,
         offset: usize,
         length: usize,
+    },
+    #[error("不支持的纹理格式：{0}")]
+    UnsupportedFormat(u32),
+    #[error(
+        "不支持的纹理布局：array_layers {array_layers}、face_count {face_count}（仅支持 2D 单图）"
+    )]
+    UnsupportedTextureLayout { array_layers: u32, face_count: u32 },
+    #[error("KTX2 声明的 mip 层数 {declared} 与实际范围数 {actual} 不一致")]
+    MipCountMismatch { declared: u32, actual: usize },
+    #[error("mip {level} 范围无法转换到当前平台：offset {offset}、length {length}")]
+    MipRangeError {
+        level: usize,
+        offset: u64,
+        length: u64,
     },
 }
 

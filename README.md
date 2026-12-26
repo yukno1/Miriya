@@ -83,7 +83,7 @@ Unreal Engine 的开发者体验，同时获得 Rust 的工程收益。
   而不是"每个 UE 文件都能找到对应 Rust 文件"。
 - **语言边界**：Rust 用于引擎、工具、编辑器核心与各子系统接口；C# 只负责玩法脚本（§9.13），
   不侵入引擎实现；编辑器 UI 统一采用 GPUI（`gpui-kit`），仅作为编辑器适配层。
-- **稳定优先**：只使用稳定版 Rust 特性；不为"炫技"引入 nightly-only 能力（fuzzer/bench 等工具链除外）。
+- **稳定优先**：发布代码只使用稳定版 Rust 特性；不为"炫技"引入 nightly-only 能力（工具链当前为 nightly，见 §11.1）。
 
 ---
 
@@ -393,7 +393,7 @@ workspace 已按目标结构拍平，`cargo metadata` 验证为 **41 个成员**
 ```text
 Miriya/
 ├── Cargo.toml                  # members = ["crates/*", "tools/*"]
-├── rust-toolchain.toml         # stable
+├── rust-toolchain.toml         # nightly（见 §11.1）
 ├── .editorconfig
 ├── README.md
 ├── crates/
@@ -859,8 +859,8 @@ Miriya/
 
 ### 11.1 工具链与语言
 
-- 只使用**稳定版 Rust（stable）**；Edition 2024；`rust-toolchain.toml` 固定 stable 通道（本机解析为 1.100.0）；
-  MSRV 以 CI 为准，且不低于 edition 2024 的最低要求（1.85）。nightly 仅限 fuzz/bench 等非发布工具。
+- 工作区 `rust-toolchain.toml` 当前固定 **nightly** 通道（`channel = "nightly"`）；Edition 2024；
+  发布代码仍遵守 stable 特性约束（不使用 nightly-only 能力），MSRV 以 CI 为准且不低于 edition 2024 的最低要求（1.85）。
 - C# 侧固定 **.NET 版本**（当前基线 .NET 11，2026-11-23 M0 复核确认：.NET 11 与 .NET 10 终止支持日期相同，
   均为 2028-11-14，在支持周期等价时选用更新版本），`global.json` 锁定 SDK 版本；
   每个 M 里程碑复核一次支持周期，出现更早退役或支持终止的候选时升级。
@@ -1117,7 +1117,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
    持久化管线缓存、自研显存子分配器、材质系统、基础 PBR 与视锥剔除（M2 批次 A–F 全部完成）；
    wgpu 路径已完成 M5 批次 A–G 的纹理采样、多光源、HDR/ACES 两 pass 链、SSAO/Bloom、IBL 预计算、CSM 与 GLB 场景接入；Vulkan 回退路径暂停新特性、仍停留在批次 A 功能水平（批次划分见 `docs/plans/m5-material-lighting.md`）。
 4. `mir-asset` 已完成错误化、异步加载与热重载；KTX2 mip 元数据解析与 `create_texture` 已在 M5 批次 A 落地，
-   GPU 纹理采样在 wgpu 路径可用；批次 G 起 cook 把 GLB 拆成 mesh/material/albedo 三份 `.miasset`，演示异步加载后解析为 GPU 句柄；FLAC/FBX 导入留待后续。
+   GPU 纹理采样在 wgpu 路径可用（`mir-asset::texture_data_from_ktx2` 完成 KTX2→GPU 数据转换）；批次 G 起 cook 把 GLB 拆成 mesh/material/albedo 三份 `.miasset`，演示异步加载后解析为 GPU 句柄；FLAC/FBX 导入留待后续。
 5. Git 仓库已初始化且已推送到 `origin/main`；本地工作区需随每次里程碑同步提交。
 6. DPI 缩放尚未处理；窗口尺寸仅以物理像素记录，未适配高 DPI 显示器。
 7. `vulkanalia` 已接入 `mir-render` 且校验层可用；.NET 11 宿主仍未接入；
@@ -1127,8 +1127,8 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
    接入指南（`docs/physics-backend-integration.md`）与 tests 活示例，求解器仍须由外部自研后端提供。
 9. 编辑器 UI 统一采用 GPUI（`gpui-kit`），ADR-0009 已 Accepted；`mir-editor-core` 已有 UI 无关契约骨架
    （headless 测试通过），`mir-editor-ui`/`mir-editor-gpui` 仍为空壳，待 M12 落地。
-10. Vulkan builder 只保存切片指针，临时数组在 release 下可能失效；本次已修复一处，后续 unsafe 审查需持续检查
-    同类模式，并把 release + 校验层运行纳入重要渲染改动的验收。
+10. Vulkan builder 只保存切片指针，临时数组在 release 下可能失效；本次已修复一处并完成全仓 SAFETY/forbid 审计；
+    后续 unsafe 审查需持续检查同类模式，并把 release + 校验层运行纳入重要渲染改动的验收。
 11. Vulkan 纹理上传的 `VUID-vkCmdCopyBufferToImage-dstImageLayout-01396` 已修复（补全
     `UNDEFINED → TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL` barrier）；代码已修，待有校验层环境复验后再移除本条。
 12. 本环境 release 构建因 `proc-macro2`/`thiserror` build script 清理 probe 目录被拒（`os error 5`）失败；
@@ -1138,7 +1138,7 @@ Vulkan GPU 测试允许在无硬件时跳过并显式标注（不得静默通过
 ### 14.3 快速开始
 
 ```bash
-# 需要 Rust stable（rust-toolchain.toml 固定为 stable，本机解析为 1.100.0）
+# 需要 Rust nightly（rust-toolchain.toml 当前固定 nightly 通道）
 cargo check --workspace
 cargo test --workspace
 
@@ -1255,6 +1255,7 @@ M8 起还需要 .NET 11 SDK 编译 C# 脚本。
 - [x] **M7 批次 B（输入映射）**：`mir-input` 新增动作（数字/轴/双轴）、`InputMappingContext`、修饰器、键位重绑与 TOML 持久化；暂停/失焦不穿透；接入主循环。
 - [x] **M7 批次 C（游戏框架）**：`mir-gameplay` 薄层（GameMode/Controller/Pawn/PlayerState 对应物、生成/占有/重生/计分/输入路由），门面导出 gameplay。
 - [x] **M7 批次 D（FPS 闭环）**：示例应用移动/射击/死亡/重开 Rust 骨架、HUD 文本接口、单槽位存档；Gate 通过；C# 闭环顺延 M8/v0.4。下一步 M8 C# 脚本运行时。
+- [x] **M7 稳定化收尾（2026-12-24）**：修复 `mir-core` 生命周期（`on_start` 时机、`release_window_surface`）、`AssetServer::register_snapshot` 场景字节透传、`TextureData`/`.miasset`/HDR RLE 边界校验、`PhysicsRuntime::remove_body` 回滚、`SaveGame` 原子写、`possess` 校验、语义动作接入 FPS 闭环与 headless 存档隔离；补齐 `mir-input` 求值拆分、全仓 `unsafe` SAFETY 与纯 Rust crate `#![forbid(unsafe_code)]`、依赖清理与工具链文档。
 - [ ] 本 README 的进度表接入里程碑看板（issue/项目面板）；每次里程碑结束同步 §14 与 `docs/plans/`。
 
 ---

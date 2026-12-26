@@ -8,7 +8,6 @@ description = "Miriya asset system"
 mir-image = { path = "../mir-image" }
 mir-math = { path = "../mir-math" }
 mir-render = { path = "../mir-render" }
-mir-serialize = { path = "../mir-serialize" }
 anyhow = { workspace = true }
 gltf = { workspace = true }
 image = { workspace = true }

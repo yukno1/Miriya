@@ -11,9 +11,15 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 mod action;
+mod actions;
+mod evaluation;
 mod mapping;
 
 pub use action::{ActionKind, ActionValue, Binding, InputAction, Modifier, Vec2Axis};
+pub use actions::{
+    BOOST_ACTION, DAMAGE_ACTION, FIRE_ACTION, LOOK_ACTION, MOVE_ACTION, RESPAWN_ACTION,
+    VERTICAL_ACTION,
+};
 pub use mapping::{
     ActionBindingConfig, InputBindingsConfig, InputError, InputMappingContext, Result,
 };

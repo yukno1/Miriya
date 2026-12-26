@@ -1,5 +1,7 @@
 //! Miriya CLI：M4 先落地最小 `cook` 子命令。
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 use anyhow::Result;

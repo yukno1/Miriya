@@ -5,4 +5,3 @@ edition.workspace = true
 description = "Miriya editor GPUI backend"
 
 [dependencies]
-mir-editor-ui = { path = "../mir-editor-ui" }

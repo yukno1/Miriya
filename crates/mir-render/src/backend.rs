@@ -242,6 +242,17 @@ impl ActiveBackend {
             Self::Vulkan(core) => core.wait_for_gpu(),
         }
     }
+
+    /// 窗口即将销毁时释放依赖 raw-window-handle 的 surface / 交换链资源。
+    ///
+    /// 调用后设备、队列、网格/材质/纹理等常驻资源保留；`resize` / `render_frame`
+    /// 在没有 surface 时作为安全空操作，避免窗口句柄失效后被再次访问。
+    pub(crate) fn release_surface(&mut self) {
+        match self {
+            Self::Wgpu(core) => core.release_surface(),
+            Self::Vulkan(core) => core.release_surface(),
+        }
+    }
 }
 
 #[cfg(test)]

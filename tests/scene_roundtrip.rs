@@ -2,6 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
+use mir_asset::{AssetServer, AssetState};
 use mir_math::{Quat, Transform, Vec3};
 use mir_scene::{
     ActorId, ActorSnapshot, PhysicsBodyConfig, PhysicsBodyKind, PhysicsColliderConfig,
@@ -145,4 +146,36 @@ fn physics_config_survives_scene_snapshot_without_handles() {
         .expect("物理组件应在加载后恢复");
     assert_eq!(restored.config, config);
     assert!(restored.body().is_none(), "快照不得包含运行时句柄");
+}
+
+#[test]
+fn registered_scene_snapshot_roundtrips_through_asset_server() {
+    let (scene, _) = build_scene();
+    let bytes = encode_scene(&scene).expect("编码场景快照");
+    let mut server = AssetServer::new();
+    let handle = server
+        .register_snapshot("roundtrip", bytes.clone())
+        .expect("注册场景快照");
+
+    assert!(matches!(
+        server.state(handle.id()),
+        Some(AssetState::Ready(_))
+    ));
+    let native = server.get(handle).expect("读取已注册场景");
+    assert_eq!(native, &bytes);
+
+    let decoded = decode_scene(native).expect("解码已注册场景");
+    assert_eq!(
+        SceneSnapshot::from_scene(&decoded),
+        SceneSnapshot::from_scene(&scene)
+    );
+
+    let again = server
+        .register_snapshot("roundtrip", bytes.clone())
+        .expect("重复注册应幂等");
+    assert_eq!(again.id(), handle.id());
+    assert!(matches!(
+        server.state(again.id()),
+        Some(AssetState::Ready(_))
+    ));
 }

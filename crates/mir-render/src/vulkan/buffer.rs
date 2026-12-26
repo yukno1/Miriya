@@ -117,7 +117,7 @@ impl VulkanCore {
             false,
         )?;
         // SAFETY: staging 内存为 HOST_VISIBLE|HOST_COHERENT，映射区间与 bytes 匹配；
-        // 该分配不在持久映射块中（相机 UBO 为 dedicated），unmap 不影响其他映射。
+        // SAFETY: 该分配不在持久映射块中（相机 UBO 为 dedicated），unmap 不影响其他映射。
         unsafe {
             let mapped = self.device.map_memory(
                 staging.allocation.memory,
@@ -251,7 +251,7 @@ impl VulkanCore {
                 }
                 for image in entry.images {
                     // SAFETY: 关联 fence 已信号，GPU 侧不再使用该图像；
-                    // sampler/view/image 由本设备创建，显存归分配器回收。
+                    // SAFETY: sampler/view/image 由本设备创建，显存归分配器回收。
                     unsafe {
                         self.device.destroy_sampler(image.sampler, None);
                         self.device.destroy_image_view(image.view, None);

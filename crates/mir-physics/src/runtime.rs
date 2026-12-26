@@ -188,13 +188,12 @@ impl PhysicsRuntime {
 
     /// 删除 owner 的刚体及其碰撞体映射；未知 owner 返回 `InvalidBody`。
     pub fn remove_body(&mut self, owner: u64) -> Result<(), PhysicsError> {
-        let body = self
+        let body = *self
             .owners
-            .remove(&owner)
-            .ok_or(PhysicsError::Backend(format!(
-                "no physics body for owner {owner}"
-            )))?;
+            .get(&owner)
+            .ok_or_else(|| PhysicsError::Backend(format!("no physics body for owner {owner}")))?;
         self.backend.remove_body(body)?;
+        self.owners.remove(&owner);
         self.bodies.remove(&body);
         self.colliders.retain(|_, attached| *attached != body);
         Ok(())
@@ -318,8 +317,12 @@ impl PhysicsRuntime {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
     use crate::backend::RigidBodyDesc;
+    use crate::handle::Generation;
     use crate::null::NullPhysicsBackend;
 
     struct NullPlugin;
@@ -336,6 +339,133 @@ mod tests {
 
     fn runtime() -> PhysicsRuntime {
         PhysicsRuntime::with_null_backend(FixedStep::from_hz(60.0))
+    }
+
+    struct FailingRemovalBackend {
+        fail: Arc<AtomicBool>,
+        bodies: HashMap<BodyId, BodyTransform>,
+        next_slot: u32,
+    }
+
+    impl FailingRemovalBackend {
+        fn new(fail: Arc<AtomicBool>) -> Self {
+            Self {
+                fail,
+                bodies: HashMap::new(),
+                next_slot: 0,
+            }
+        }
+    }
+
+    impl PhysicsBackend for FailingRemovalBackend {
+        fn create_world(&mut self, _gravity: Vec3) -> Result<(), PhysicsError> {
+            Ok(())
+        }
+
+        fn destroy_world(&mut self) -> Result<(), PhysicsError> {
+            self.bodies.clear();
+            Ok(())
+        }
+
+        fn add_body(&mut self, desc: RigidBodyDesc) -> Result<BodyId, PhysicsError> {
+            let id = BodyId::new(self.next_slot, Generation::ZERO);
+            self.next_slot = self.next_slot.wrapping_add(1);
+            self.bodies.insert(
+                id,
+                BodyTransform {
+                    position: desc.position,
+                    rotation: desc.rotation,
+                },
+            );
+            Ok(id)
+        }
+
+        fn remove_body(&mut self, body: BodyId) -> Result<(), PhysicsError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(PhysicsError::Backend(
+                    "injected removal failure".to_string(),
+                ));
+            }
+            self.bodies
+                .remove(&body)
+                .map(|_| ())
+                .ok_or(PhysicsError::InvalidBody(body))
+        }
+
+        fn set_body_transform(
+            &mut self,
+            body: BodyId,
+            transform: BodyTransform,
+        ) -> Result<(), PhysicsError> {
+            let slot = self
+                .bodies
+                .get_mut(&body)
+                .ok_or(PhysicsError::InvalidBody(body))?;
+            *slot = transform;
+            Ok(())
+        }
+
+        fn body_transform(&self, body: BodyId) -> Result<BodyTransform, PhysicsError> {
+            self.bodies
+                .get(&body)
+                .copied()
+                .ok_or(PhysicsError::InvalidBody(body))
+        }
+
+        fn set_body_velocity(
+            &mut self,
+            _body: BodyId,
+            _linear: Vec3,
+            _angular: Vec3,
+        ) -> Result<(), PhysicsError> {
+            Ok(())
+        }
+
+        fn add_collider(
+            &mut self,
+            _body: BodyId,
+            _desc: ColliderDesc,
+        ) -> Result<ColliderId, PhysicsError> {
+            Ok(ColliderId::new(0, Generation::ZERO))
+        }
+
+        fn remove_collider(&mut self, _collider: ColliderId) -> Result<(), PhysicsError> {
+            Ok(())
+        }
+
+        fn step(&mut self, _step: FixedStep) -> Result<(), PhysicsError> {
+            Ok(())
+        }
+
+        fn drain_contact_events(&mut self) -> Vec<ContactPair> {
+            Vec::new()
+        }
+
+        fn raycast(&self, _ray: Ray, _max_distance: f32) -> Result<Option<RayHit>, PhysicsError> {
+            Ok(None)
+        }
+
+        fn sweep(
+            &self,
+            _shape: ColliderShape,
+            _transform: BodyTransform,
+            _direction: Vec3,
+            _max_distance: f32,
+        ) -> Result<Option<SweepHit>, PhysicsError> {
+            Ok(None)
+        }
+
+        fn overlap(
+            &self,
+            _shape: ColliderShape,
+            _transform: BodyTransform,
+        ) -> Result<Vec<OverlapHit>, PhysicsError> {
+            Ok(Vec::new())
+        }
+
+        fn debug_draw(&self) -> Vec<DebugShape> {
+            Vec::new()
+        }
     }
 
     #[test]
@@ -397,5 +527,35 @@ mod tests {
         runtime.destroy_world().expect("destroy world");
         assert!(!runtime.world_created());
         assert_eq!(runtime.advance(1.0).expect("advance after destroy"), 0);
+    }
+
+    #[test]
+    fn remove_body_keeps_mappings_when_backend_fails() {
+        let fail = Arc::new(AtomicBool::new(true));
+        let mut runtime = PhysicsRuntime::new(
+            Box::new(FailingRemovalBackend::new(Arc::clone(&fail))),
+            FixedStep::from_hz(60.0),
+        );
+        runtime.create_world(Vec3::ZERO).expect("create world");
+        let body = runtime
+            .attach_body(77, RigidBodyDesc::default())
+            .expect("attach body");
+        let collider = runtime
+            .add_collider(77, ColliderDesc::default())
+            .expect("add collider");
+
+        assert!(matches!(
+            runtime.remove_body(77),
+            Err(PhysicsError::Backend(_))
+        ));
+        assert_eq!(runtime.body_for(77), Some(body));
+        assert_eq!(runtime.owner_of(body), Some(77));
+        assert_eq!(runtime.collider_owner(collider), Some(77));
+
+        fail.store(false, Ordering::SeqCst);
+        runtime.remove_body(77).expect("remove body after recovery");
+        assert_eq!(runtime.body_for(77), None);
+        assert_eq!(runtime.owner_of(body), None);
+        assert_eq!(runtime.collider_owner(collider), None);
     }
 }

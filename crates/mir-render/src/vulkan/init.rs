@@ -78,7 +78,7 @@ impl VulkanCore {
             .enabled_extension_names(&required_extensions)
             .enabled_layer_names(&enabled_layers);
         // SAFETY: app_info / instance_info / required_extensions / enabled_layers 在调用期间有效，
-        // 入口为有效 Vulkan 实例入口；校验层与扩展均已通过 loader 查询。
+        // SAFETY: 入口为有效 Vulkan 实例入口；校验层与扩展均已通过 loader 查询。
         let instance = unsafe { entry.create_instance(&instance_info, None) }
             .map_err(|error| RenderInitError::Instance(error.to_string()))?;
         let debug_messenger = if validation_enabled {
@@ -226,6 +226,7 @@ impl VulkanCore {
             .map_err(|error| RenderInitError::Device(error.to_string()))?;
         // SAFETY: device 有效，且创建时请求了这两个队列族。
         let graphics_queue = unsafe { device.get_device_queue(graphics_family, 0) };
+        // SAFETY: device 有效，且创建时请求了这两个队列族。
         let present_queue = unsafe { device.get_device_queue(present_family, 0) };
 
         // 显存子分配器（R-08）：构造时自行查询 memory properties 与 bufferImageGranularity。

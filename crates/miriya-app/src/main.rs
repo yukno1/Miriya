@@ -1,10 +1,14 @@
 //! Miriya 示例应用：展示如何基于 engine crate 搭建游戏。
 
+#![forbid(unsafe_code)]
+
 use miriya_engine::asset::{
     AssetState, AudioAsset, Handle, HdrAsset, ImageAsset, MaterialAsset, MeshAsset,
 };
 use miriya_engine::core::{AppState, EngineConfig, EngineContext};
-use miriya_engine::input::{KeyCode, MouseButton};
+use miriya_engine::input::{
+    BOOST_ACTION, KeyCode, LOOK_ACTION, MOVE_ACTION, MouseButton, VERTICAL_ACTION,
+};
 use miriya_engine::math::interop::{
     meters_to_centimeters as m_to_cm, meters_to_centimeters_vec3 as mvec_to_cm,
 };
@@ -87,7 +91,7 @@ struct Game {
 }
 
 impl Game {
-    fn new(stats_enabled: bool, graph_dump: bool) -> Self {
+    fn new(stats_enabled: bool, graph_dump: bool, headless: bool) -> Self {
         let mut level = Level::new("demo");
         let mut props: Vec<(ActorId, Prop, usize)> = Vec::new();
         // 根 Actor 保持恒等变换：立方体挂到其下验证层级链路，但不改变 v0.2 画面。
@@ -212,7 +216,11 @@ impl Game {
             pass_time_total: Vec::new(),
             pass_time_frames: 0,
             last_submitted: 0,
-            fps: fps_demo::FpsDemo::new(),
+            fps: if headless {
+                fps_demo::FpsDemo::without_persistence()
+            } else {
+                fps_demo::FpsDemo::new()
+            },
             hud_print_timer: 0.0,
         }
     }
@@ -571,14 +579,15 @@ impl AppState for Game {
         }
 
         let look_delta = if self.looking {
-            ctx.input.mouse_delta()
+            ctx.mapping.axis2d(LOOK_ACTION, &ctx.input)
         } else {
             Vec2::ZERO
         };
-        let move_forward = axis(ctx, KeyCode::W, KeyCode::S);
-        let move_right = axis(ctx, KeyCode::D, KeyCode::A);
-        let move_up = axis(ctx, KeyCode::E, KeyCode::Q);
-        let boost = ctx.input.is_down(KeyCode::ShiftLeft) || ctx.input.is_down(KeyCode::ShiftRight);
+        let movement = ctx.mapping.axis2d(MOVE_ACTION, &ctx.input);
+        let move_right = movement.x;
+        let move_forward = movement.y;
+        let move_up = ctx.mapping.axis(VERTICAL_ACTION, &ctx.input);
+        let boost = ctx.mapping.is_active(BOOST_ACTION, &ctx.input);
         self.camera_controller.update(
             &mut self.camera,
             dt,
@@ -604,7 +613,7 @@ impl AppState for Game {
 
         // M7：推进 FPS 闭环（开火/受击/重开），并按节流打印最小 HUD 文本。
         // 开火/受击/重开从语义动作迁移而来；移动仍复用上方既有相机控制。
-        let hud_update = self.fps.update(&ctx.input, dt);
+        let hud_update = self.fps.update(&ctx.mapping, &ctx.input, dt);
         self.hud_print_timer += dt;
         if self.hud_print_timer >= 0.5
             && let Some(line) = hud_update
@@ -880,20 +889,13 @@ fn main() {
         backend,
     };
     let engine = miriya_engine::Engine::new(config);
-    let mut game = Game::new(stats_enabled, graph_dump);
+    let mut game = Game::new(stats_enabled, graph_dump, headless);
 
     if headless {
         engine.run_headless(&mut game, max_frames.unwrap_or(1000));
     } else {
         engine.run(&mut game);
     }
-}
-
-/// 正负轴输入：正键返回 +1，负键返回 -1，同时按下则抵消。
-fn axis(ctx: &EngineContext, positive: KeyCode, negative: KeyCode) -> f32 {
-    let positive = i8::from(ctx.input.is_down(positive));
-    let negative = i8::from(ctx.input.is_down(negative));
-    f32::from(positive - negative)
 }
 
 /// 解析 `--backend=wgpu|vulkan|auto` / `--backend wgpu`。

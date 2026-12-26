@@ -9,12 +9,12 @@ name = "miriya-editor"
 path = "src/main.rs"
 
 [dependencies]
-miriya-engine = { workspace = true }
-mir-editor-core = { path = "../mir-editor-core" }
-mir-editor-ui = { path = "../mir-editor-ui" }
-mir-editor-gpui = { path = "../mir-editor-gpui", optional = true }
+mir-editor-gpui = { path = '../mir-editor-gpui', optional = true }
 gpui-kit = { workspace = true, optional = true }
 
 [features]
 default = []
 gpui = ["dep:mir-editor-gpui", "dep:gpui-kit"]
+
+[lints.cargo]
+unused_dependencies = "allow"

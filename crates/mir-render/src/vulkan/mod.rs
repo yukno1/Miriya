@@ -192,6 +192,37 @@ impl VulkanCore {
         let _ = unsafe { self.device.device_wait_idle() };
     }
 
+    /// 窗口即将销毁时释放依赖 surface 的 Vulkan 对象（交换链、深度、管线）。
+    ///
+    /// 设备、实例、分配器与内容资源（网格/材质/纹理）保留；释放后
+    /// `render_frame` / `recreate_swapchain` 在无 surface 时为空操作。
+    pub(super) fn release_surface(&mut self) {
+        // SAFETY: device 由本对象持有且仍有效；等待全部在飞命令结束是销毁
+        // SAFETY: 交换链/管线/信号量的前置条件。
+        unsafe {
+            if !self.frames.is_empty() {
+                let _ = self.device.device_wait_idle();
+            }
+        }
+        self.flush_deletions(None);
+        self.destroy_depth_resources();
+        self.discard_swapchain();
+        self.destroy_pipeline();
+        if let Some(cache) = self.pipeline_cache.take() {
+            // SAFETY: device 仍有效且 GPU 已空闲，RL-07 管线缓存不再被管线引用。
+            unsafe { self.device.destroy_pipeline_cache(cache, None) };
+        }
+        self.surface_format = None;
+        self.present_mode = None;
+        self.format_value = None;
+        self.mode_value = None;
+        self.swapchain_outdated = false;
+        if let Some(surface) = self.surface.take() {
+            // SAFETY: surface 由本对象创建，窗口句柄仍有效且正在销毁回调中。
+            unsafe { self.instance.destroy_surface_khr(surface, None) };
+        }
+    }
+
     /// Vulkan 回退路径不支持某项特性时的一次性告警。
     pub(super) fn warn_ignored_features(&mut self, feature: &str) {
         if !self.ignored_feature_warned {
@@ -205,7 +236,8 @@ impl Drop for VulkanCore {
     fn drop(&mut self) {
         // SAFETY: 本对象仍持有有效的 Vulkan 句柄；先等待 GPU 空闲，再按
         // deletion → frame → pipeline → image views → swapchain → surface → messenger
-        // → allocator → device → instance 逆序释放。
+        // → allocator → device → instance 逆序释放。所有清理调用依赖句柄有效且 GPU 已空闲。
+        // SAFETY: 以下清理调用依赖句柄有效且 GPU 已空闲。
         unsafe {
             if !self.frames.is_empty() {
                 let _ = self.device.device_wait_idle();

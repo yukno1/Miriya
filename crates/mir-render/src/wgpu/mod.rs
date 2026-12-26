@@ -159,6 +159,45 @@ impl WgpuCore {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
+    /// 释放全部依赖窗口/surface 的资源；保留设备与内容资源。
+    ///
+    /// 调用方（`RenderContext::release_window_surface`）已确保窗口仍有效且发出销毁回调。
+    pub(crate) fn release_surface(&mut self) {
+        self.wait_for_gpu();
+        self.surface = None;
+        self.config = None;
+
+        self.depth_view = None;
+        self.depth = None;
+        if self.depth_bytes > 0 {
+            self.track_free(self.depth_bytes);
+            self.depth_bytes = 0;
+        }
+
+        self.hdr_view = None;
+        self.hdr_texture = None;
+        self.hdr_bind_group = None;
+        if self.hdr_bytes > 0 {
+            self.track_free(self.hdr_bytes);
+            self.hdr_bytes = 0;
+        }
+
+        if let Some(targets) = self.post_targets.take() {
+            self.track_free(targets.bytes);
+        }
+        self.post_buffers.clear();
+        self.post_pass_sizes.clear();
+        self.ssao_bind_group = None;
+        self.ssao_blur_bind_group = None;
+        self.bloom_down_bind_groups.clear();
+        self.bloom_up_bind_groups.clear();
+        self.bloom_levels = 0;
+
+        self.surface_format = None;
+        self.present_mode = None;
+        self.swapchain_image_count = 0;
+    }
+
     pub(crate) fn track_alloc(&mut self, bytes: u64) {
         self.allocated = self.allocated.saturating_add(bytes);
     }

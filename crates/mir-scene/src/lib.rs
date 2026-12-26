@@ -2,6 +2,8 @@
 //!
 //! `Transform` 归 `mir-math` 所有（M3），此处重导出以保持旧导入路径可用。
 
+#![forbid(unsafe_code)]
+
 mod actor;
 mod camera;
 mod error;

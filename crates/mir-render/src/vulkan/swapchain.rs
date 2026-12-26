@@ -185,7 +185,7 @@ impl VulkanCore {
     }
 
     /// 销毁当前交换链与其视图（设备必须已空闲）。
-    fn discard_swapchain(&mut self) {
+    pub(super) fn discard_swapchain(&mut self) {
         for view in self.image_views.drain(..) {
             // SAFETY: view 由本对象创建且尚未销毁。
             unsafe { self.device.destroy_image_view(view, None) };

@@ -118,12 +118,6 @@ pub fn decode_hdr(bytes: &[u8]) -> Result<HdrImageData, ImageError> {
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| ImageError::Unsupported("HDR 图像尺寸溢出".to_string()))?;
-    if bytes.len() < cursor + pixel_bytes {
-        return Err(ImageError::Corrupt(format!(
-            "HDR 像素数据不足：期望至少 {pixel_bytes} 字节，实际 {}",
-            bytes.len().saturating_sub(cursor)
-        )));
-    }
 
     let mut decoded_rows = Vec::with_capacity(height as usize);
     for _ in 0..height {
@@ -200,7 +194,9 @@ fn decode_scanline(
     width: u32,
 ) -> Result<(Vec<[u8; 4]>, usize), ImageError> {
     let width = width as usize;
-    let is_rle = bytes.get(offset..offset + 4) == Some(&[2, 2, (width >> 8) as u8, width as u8]);
+    let is_rle = offset.checked_add(4).is_some_and(|end| {
+        bytes.get(offset..end) == Some(&[2, 2, (width >> 8) as u8, width as u8])
+    });
     if is_rle {
         let mut cursor = offset + 4;
         let mut row = vec![[0_u8; 4]; width];
@@ -248,8 +244,11 @@ fn decode_scanline(
     let length = width
         .checked_mul(4)
         .ok_or_else(|| ImageError::Unsupported("HDR 扫描线溢出".to_string()))?;
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| ImageError::Unsupported("HDR 扫描线溢出".to_string()))?;
     let data = bytes
-        .get(offset..offset + length)
+        .get(offset..end)
         .ok_or_else(|| ImageError::Corrupt("HDR 非 RLE 扫描线数据不足".to_string()))?;
     let row = data
         .as_chunks::<4>()
@@ -257,7 +256,7 @@ fn decode_scanline(
         .iter()
         .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
         .collect();
-    Ok((row, offset + length))
+    Ok((row, end))
 }
 
 #[cfg(test)]
@@ -306,6 +305,47 @@ mod tests {
         let image = decode_hdr(&bytes).expect("RGBE");
         assert!(image.rgba16f[0] > 0.0);
         assert_eq!(image.rgba16f[4], 0.0);
+    }
+
+    fn push_rle_channel(bytes: &mut Vec<u8>, width: usize, value: u8) {
+        let mut remaining = width;
+        while remaining > 0 {
+            let run = remaining.min(127);
+            bytes.push(128 + run as u8);
+            bytes.push(value);
+            remaining -= run;
+        }
+    }
+
+    fn compressed_rle_fixture(width: usize, height: usize, value: u8) -> Vec<u8> {
+        let mut bytes = header(width as u32, height as u32, "-Y");
+        for _ in 0..height {
+            bytes.extend_from_slice(&[2, 2, (width >> 8) as u8, width as u8]);
+            for _ in 0..4 {
+                push_rle_channel(&mut bytes, width, value);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn highly_compressed_rle_is_accepted() {
+        let bytes = compressed_rle_fixture(256, 16, 128);
+        let raw_pixel_bytes = 256 * 16 * 4;
+        assert!(bytes.len() < raw_pixel_bytes + 200);
+        let image = decode_hdr(&bytes).expect("compressed RGBE");
+        assert_eq!((image.width, image.height), (256, 16));
+        assert_eq!(image.rgba16f.len(), raw_pixel_bytes);
+        assert!((image.rgba16f[0] - 0.5).abs() < 0.01);
+        assert!((image.rgba16f[raw_pixel_bytes - 4] - 0.5).abs() < 0.01);
+        assert_eq!(image.rgba16f[3], 1.0);
+    }
+
+    #[test]
+    fn truncated_rle_is_an_error() {
+        let mut bytes = compressed_rle_fixture(256, 16, 128);
+        bytes.pop();
+        assert!(matches!(decode_hdr(&bytes), Err(ImageError::Corrupt(_))));
     }
 
     #[test]

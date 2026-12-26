@@ -4,6 +4,8 @@
 //! 通过 `Deref` / `DerefMut` 透传 glam 的全部方法，同时提供稳定、
 //! 受控的公共 API，后续可平滑替换底层实现。
 
+#![forbid(unsafe_code)]
+
 pub mod frustum;
 pub mod interop;
 pub mod mat;

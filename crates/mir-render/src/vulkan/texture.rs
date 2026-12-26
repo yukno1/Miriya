@@ -174,7 +174,7 @@ impl VulkanCore {
 
         if let Err(error) = self.upload_texture_mips(data, image, aspect) {
             // SAFETY: sampler/view/image 由本设备创建且未被提交引用
-            //（上传失败时命令缓冲已结束或未提交，queue_wait_idle 已返回）。
+            // SAFETY:（上传失败时命令缓冲已结束或未提交，queue_wait_idle 已返回）。
             unsafe {
                 self.device.destroy_sampler(sampler, None);
                 self.device.destroy_image_view(view, None);
@@ -212,7 +212,7 @@ impl VulkanCore {
             false,
         )?;
         // SAFETY: staging 内存为 HOST_VISIBLE|HOST_COHERENT，映射区间与 bytes 匹配；
-        // 该分配不在持久映射块中（相机 UBO 为 dedicated），unmap 不影响其他映射。
+        // SAFETY: 该分配不在持久映射块中（相机 UBO 为 dedicated），unmap 不影响其他映射。
         let map_result = unsafe {
             let mapped = self
                 .device

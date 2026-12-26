@@ -21,6 +21,9 @@ pub enum GameplayError {
     /// Pawn 已死亡，无法执行该操作。
     #[error("Pawn {0:?} 已死亡")]
     PawnDead(Entity),
+    /// 目标实体没有 Pawn 组件（无效或已失效的 Pawn 句柄）。
+    #[error("Pawn 句柄 {0:?} 不存在")]
+    UnknownPawn(Entity),
     /// 动作未映射到任何控制器行为。
     #[error("动作 {0} 未映射")]
     UnmappedAction(String),
@@ -351,6 +354,9 @@ impl GameplayWorld {
     /// 占有：控制器绑定到 Pawn，返回占有事件。
     pub fn possess(&mut self, controller: Entity, pawn: Entity) -> Result<GameplayEvent> {
         let index = self.controller_index(controller)?;
+        if self.world.get::<Pawn>(pawn).is_none() {
+            return Err(GameplayError::UnknownPawn(pawn));
+        }
         self.controllers[index].state.possessed = Some(pawn);
         Ok(GameplayEvent::PawnPossessed { controller, pawn })
     }

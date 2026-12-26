@@ -139,7 +139,24 @@ impl SaveGame {
     /// 写入默认槽位文件。
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
         let bytes = self.to_bytes()?;
-        std::fs::write(path, bytes)?;
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        if let Some(parent) = parent {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temp_name = format!(
+            ".{}.tmp",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("save")
+        );
+        let temp_path = parent
+            .map(|dir| dir.join(&temp_name))
+            .unwrap_or_else(|| PathBuf::from(&temp_name));
+        std::fs::write(&temp_path, &bytes)?;
+        if let Err(error) = std::fs::rename(&temp_path, path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -200,5 +217,22 @@ mod tests {
 
         assert_eq!(game.controllers()[0].state().score(), 42);
         assert!((game.world().get::<Pawn>(pawn).unwrap().health() - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn file_save_replaces_existing_slot_atomically() {
+        let dir = std::env::temp_dir().join(format!("miriya-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slot1.save");
+
+        let mut save = SaveGame::capture(&game_with_state());
+        save.save_to_file(&path).unwrap();
+        save.players[0].score = 9;
+        save.save_to_file(&path).unwrap();
+
+        let loaded = SaveGame::load_from_file(&path).unwrap();
+        assert_eq!(loaded.players[0].score, 9);
+        assert!(!dir.join(".slot1.save.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

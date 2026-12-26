@@ -15,8 +15,6 @@ use crate::hot_reload::HotReloadWatcher;
 use crate::importer::{self, ImportReport};
 use crate::registry::{AssetMeta, AssetRegistry};
 
-const SCENE_SCHEMA_HASH: u32 = 0x6d69_4d41; // "miMA"
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JobKind {
     Initial,
@@ -208,10 +206,14 @@ impl AssetServer {
         self.watcher = None;
     }
 
-    /// 用版本化容器注册一段场景快照字节（供 CLI cook 使用）。
+    /// 注册调用方提供的版本化场景快照字节（由 `mir-scene` 等上层编码）。
+    ///
+    /// `mir-asset` 不依赖 `mir-scene`，因此只存储并原样透传快照字节，
+    /// 不在此处伪造 `SceneSnapshot` 编码。
     pub fn register_snapshot(
         &mut self,
         name: impl AsRef<str>,
+        encoded_scene_bytes: impl AsRef<[u8]>,
     ) -> Result<Handle<crate::SceneAsset>> {
         let path = format!("{}.mimap", name.as_ref());
         let id = self.registry.register(&path, crate::SceneAsset::TYPE_TAG)?;
@@ -220,10 +222,7 @@ impl AssetServer {
         }
         self.cache.insert_ready(
             id,
-            NativeAsset::Scene(
-                mir_serialize::encode(&Vec::<u8>::new(), SCENE_SCHEMA_HASH)
-                    .map_err(|error| AssetError::Corrupt(format!("快照编码失败：{error}")))?,
-            ),
+            NativeAsset::Scene(encoded_scene_bytes.as_ref().to_vec()),
         );
         Ok(Handle::new(id))
     }

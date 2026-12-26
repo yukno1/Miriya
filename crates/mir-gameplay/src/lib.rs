@@ -152,5 +152,14 @@ mod tests {
             game.award_score(stray, 1),
             Err(GameplayError::UnknownController(_))
         ));
+
+        assert_eq!(
+            game.possess(controller, stray),
+            Err(GameplayError::UnknownPawn(stray))
+        );
+        assert_eq!(
+            game.possessed_pawn(controller),
+            Err(GameplayError::NoPawn(controller))
+        );
     }
 }

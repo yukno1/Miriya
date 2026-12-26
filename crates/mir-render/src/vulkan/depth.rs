@@ -247,7 +247,7 @@ impl VulkanCore {
     /// 立即销毁一张深度图的图像/视图并归还显存。
     fn release_depth_image(&mut self, depth: DepthResources) {
         // SAFETY: 深度资源由本对象创建；调用方保证 GPU 空闲或资源未被提交引用
-        // （仅在创建路径与 wait_idle 之后调用）。
+        // SAFETY: （仅在创建路径与 wait_idle 之后调用）。
         unsafe {
             self.device.destroy_image_view(depth.view, None);
             self.device.destroy_image(depth.image, None);

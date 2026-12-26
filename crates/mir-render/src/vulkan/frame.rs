@@ -140,6 +140,8 @@ impl VulkanCore {
             }
         };
         // 持久映射：HOST_COHERENT 无需 flush，映射保持到内存释放。
+        // SAFETY: camera buffer 由本设备创建、分配范围覆盖 CAMERA_UBO_SIZE，
+        // SAFETY: 且 HOST_COHERENT 内存保持映射到销毁。
         let mapped = unsafe {
             self.device.map_memory(
                 camera.allocation.memory,
