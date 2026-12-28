@@ -746,6 +746,7 @@ Miriya/
 - **目标**：C# 是唯一的玩法脚本语言；**不使用蓝图、节点图或 WASM 脚本**。
 - **托管**：.NET 11 通过 `hostfxr`（`netcorehost`）在进程内加载；用户程序集由 `miriya build`
   调用标准 `dotnet build` 编译；`Miriya.Runtime` 提供引擎封装与生成的绑定。
+- **实现契约**：ABI 表布局/版本握手/64 位句柄编码/错误码分段/字符串所有权与 hostfxr 加载边界见 [ADR-0016](docs/adr/0016-script-abi与版本策略.md)；M8 任务清单见 [docs/plans/m8-csharp-runtime.md](docs/plans/m8-csharp-runtime.md)。
 - **边界**：版本化 C ABI（表驱动函数指针 + 不透明 64 位句柄）；C# 侧生成 `SafeHandle`，引擎校验句柄世代；
   禁止裸指针跨边界；字符串统一 UTF-8 + 显式所有权。
 - **异常**：托管异常必须在 C ABI 边界转换为引擎错误码并附 C# 栈，禁止跨越 `extern "C"` 展开/传播。

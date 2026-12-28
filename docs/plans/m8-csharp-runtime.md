@@ -1,7 +1,7 @@
 # M8 任务清单（C# 脚本运行时：hostfxr → 版本化 C ABI → 绑定生成 → 生命周期/热重载 → C# 模板与验收）
 
 - 日期：2026-12-26（计划编制）；2026-12-27（独立挑刺后修订；§6 范围取舍已按推荐 A 拍板）
-- 状态：**计划待实施**（批次 0–6；本文档为开工契约，实施时逐批补 `✅` 与实测数据）
+- 状态：**实施中**（批次 0 ✅ 已完成；批次 1–6 待实施；实施时逐批补 `✅` 与实测数据）
 - 上游依据：`README.md` §8.2（M8）/ §9.12 / §9.13 / §10.6 / §14.4；`ROADMAP.md` §8；`docs/adr/0006-CSharp脚本运行时.md`；`docs/plans/m7-gameplay-input.md`（格式与验收模板）。
 - 约束：
   - **唯一玩法语言**：C#（.NET 11，`global.json` 锁定 SDK 11.0.100，`net11.0`）；**不做蓝图/节点图/WASM 脚本**。
@@ -221,19 +221,19 @@ cargo run -- --backend wgpu --frames 120 --validation --stats
 
 ## 7. 当前基线快照（批次 0 执行 S-03 后填入实测）
 
-**状态：待执行**。开工时先跑并逐项记录（不凭历史摘要）：
+**状态：✅ 已执行（2026-12-28）**。以下均为开工前在工作区实测（不凭历史摘要）：
 
-| 项 | 命令 | 结果（待填） | 日期 |
+| 项 | 命令 | 结果 | 日期 |
 |---|---|---|---|
-| Rust 静态/格式 | `cargo fmt --all -- --check`、`git diff --check` | 待填 | — |
-| Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | 待填 | — |
-| 全量测试 | `cargo test --workspace --no-fail-fast` | 待填（各 test result 汇总） | — |
-| C# 现状 | `dotnet build managed/Miriya.Runtime/Miriya.Runtime.csproj`、`dotnet build managed/Miriya.Scripting/Miriya.Scripting.csproj` | 待填（当前无 .sln/.cs，预计可空构建） | — |
-| C# 格式 | `dotnet format managed/Miriya.Runtime/Miriya.Runtime.csproj --verify-no-changes`、`dotnet format managed/Miriya.Scripting/Miriya.Scripting.csproj --verify-no-changes` | 待填 | — |
-| headless | `cargo run -- --headless --frames 1000 --no-validation` | 待填 | — |
-| wgpu 校验层 | `cargo run -- --backend wgpu --frames 120 --validation --stats` | 待填 | — |
-| Vulkan 校验层 | `cargo run -- --backend=vulkan --frames 120` | 待填（环境是否支持校验层如实记录） | — |
-| Linux 接口 | `cargo check --target x86_64-unknown-linux-gnu` | 待填（本机 target 未安装则记 E0463） | — |
+| Rust 静态/格式 | `cargo fmt --all -- --check`、`git diff --check` | 通过（均 exit 0） | 2026-12-28 |
+| Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | 通过（exit 0，47.58s） | 2026-12-28 |
+| 全量测试 | `cargo test --workspace --no-fail-fast` | 通过（exit 0；84 个 test suite 汇总 295 passed / 0 failed / 4 ignored，含批次 0 新增 2 个单元测试与 3 个集成测试） | 2026-12-28 |
+| C# 现状 | `dotnet build managed/Miriya.Runtime/Miriya.Runtime.csproj`、`dotnet build managed/Miriya.Scripting/Miriya.Scripting.csproj` | 通过（空骨架 0 warning / 0 error，exit 0） | 2026-12-28 |
+| C# 格式 | `dotnet format managed/Miriya.Runtime/Miriya.Runtime.csproj --verify-no-changes`、`dotnet format managed/Miriya.Scripting/Miriya.Scripting.csproj --verify-no-changes` | 通过（exit 0） | 2026-12-28 |
+| headless | `cargo run -- --headless --frames 1000 --no-validation` | 通过（exit 0；Actor 数 13，1000 帧，HUD `HP: 100/100 / AMMO: 30 / SCORE: 0 / ALIVE`） | 2026-12-28 |
+| wgpu 校验层 | `cargo run -- --backend wgpu --frames 120 --validation --stats` | 通过（exit 0；NVIDIA GeForce RTX 3060 Laptop GPU，backend Vulkan，0 校验错误） | 2026-12-28 |
+| Vulkan 校验层 | `cargo run -- --backend=vulkan --frames 120` | 通过（exit 0；校验层已启用；Intel Iris Xe Graphics；IBL 回退告警属既有行为，ADR-0014） | 2026-12-28 |
+| Linux 接口 | `cargo check --target x86_64-unknown-linux-gnu` | 未执行（E0463：本机未安装 `x86_64-unknown-linux-gnu` target） | 2026-12-28 |
 
 > 注：历史摘要报告 2026-12-24 稳定化收尾时全量门禁已通过；批次 0 仍须在开工前重跑一次基线以满足本计划“事实核实”要求，避免环境漂移。基线阶段没有 `managed/Miriya.sln`，不得写 `.sln` 命令。
 
@@ -243,15 +243,16 @@ cargo run -- --backend wgpu --frames 120 --validation --stats
 
 ### 8.1 批次 0（S-01/S-02/S-03：ADR、hostfxr PoC、基线）
 
-- **状态**：⬜ 待执行。
-- 改动文件：`docs/adr/0016-script-abi与版本策略.md`；`crates/mir-script/Cargo.toml`、`crates/mir-script/src/{lib.rs,ffi/**}`；`Cargo.lock`；`docs/plans/m8-csharp-runtime.md` §7。
-- 核心处理点：记录 `abi.toml` 字段口径、函数握手（`abi_version`/`size`/`reserved`）、`u64` 句柄编码、错误码分段、UTF-8 所有权、函数表演进与弃用、`nethost`/`hostfxr` 加载与多上下文返回码（`Success`、`Success_HostAlreadyInitialized`、`Success_DifferentRuntimeProperties`）。
+- **状态**：✅ 已完成（2026-12-28）。
+- 改动文件：`docs/adr/0016-script-abi与版本策略.md`（新增，Accepted）；`crates/mir-script/Cargo.toml`、`crates/mir-script/src/lib.rs`、`crates/mir-script/src/ffi/{mod.rs,hostfxr.rs,nethost.rs}`；`crates/mir-script/tests/hostfxr_poc.rs`；`crates/mir-script/examples/hostfxr_poc.rs` 与 `examples/hostfxr_poc/fixture/{Poc.csproj,Program.cs}`；`Cargo.lock`；`README.md`（§9.13 实现契约链接）；`ROADMAP.md`（ADR 索引 0001–0016）；本计划 §7 / §8.1。
+- 核心处理点：ADR-0016 定稿 `abi.toml` 字段口径、函数握手（`abi_version`/`size`/`reserved`）、`u64 = slot:32 | generation:32` 句柄编码、错误码分段（1xxx/2xxx/3xxx/4xxx/9xxx）、UTF-8 所有权、函数表演进与弃用、`nethost`/`hostfxr` 加载与多上下文返回码。PoC 落地：`ffi/nethost.rs` 用 `libloading` 动态加载 SDK host pack `nethost.dll` 调用 `__stdcall` `get_hostfxr_path`，失败回退扫描 `DOTNET_ROOT`/`PATH`/默认目录；`ffi/hostfxr.rs` 用 `netcorehost 0.23.0`（`latest` 覆盖 `net11_0`，不启用网络下载特性）加载 `hostfxr.dll`、初始化 runtime、调用默认签名 `int Entry(IntPtr,int32)`，并以原始符号探测状态码；`unsafe` 仅限 `ffi/`，其余保持 `deny(unsafe_code)` + `deny(unsafe_op_in_unsafe_fn)`。
 - 命令与结果：
-  - `cargo test -p mir-script`：
-  - `cargo run -p mir-script --example hostfxr_poc`（或等价单测）：
-  - 基线全部门禁（§5.2 前半）：
-- 未验证项：
-- 偏差：
+  - `cargo test -p mir-script`：通过（exit 0；单元测试 2 passed：x86 根目录识别、64 位进程过滤 x86 候选；集成测试 3 passed：定位/加载/状态码描述）。
+  - `cargo run -p mir-script --example hostfxr_poc`：通过（exit 0）；实测输出：`hostfxr=C:\Program Files\dotnet\host\fxr\11.0.0\hostfxr.dll`、`via_nethost=true`、`dotnet_root=C:\Program Files\dotnet`；`init #1: is_primary=true status=Primary raw=0 (Success)`；`call_entry result: 42`；缺失入口返回 `EntryPointFailed`（不崩溃）；`context closed（runtime 仍在进程内）`；`probe same config: 1 (Success_HostAlreadyInitialized)`；`probe different config: 2 (Success_DifferentRuntimeProperties)`；`probe invalid config: -2147450733 (InvalidConfigFile)`。**实测发现**：首个 primary context 仍存活时同一线程再次初始化会阻塞，故设计为单 runtime、单长期 context，二次初始化只在关闭后用于探测/兼容校验。
+  - 基线全部门禁（§5.2 前半）：见 §7（fmt/git diff/clippy/全量测试/C# build+format/headless/wgpu 校验层/Vulkan 均通过；Linux target 未安装，记 E0463）。
+  - `cargo clippy -p mir-script --all-targets -- -D warnings`、`cargo fmt -p mir-script -- --check`：通过（exit 0）。
+- 未验证项：一般 Linux 运行（仅保留接口；本机无 `x86_64-unknown-linux-gnu` target）；无 .NET 环境的跳过路径仅由单测分支覆盖，未在真实无 .NET 机器验证。
+- 偏差：计划允许“`netcorehost` 可拉取时直接用”；实测 `netcorehost 0.23.0` 可用且 `latest` 覆盖 `net11_0`，但为避免构建期 NuGet 下载，采用 `netcorehost`（无 `nethost-download`）+ `libloading` 动态加载本机 `nethost.dll` 的组合，不直接声明 `hostfxr-sys`；`nethost` 路径回退与 `hostfxr` 原始符号探测实现了计划要求的返回码记录。回退扫描按进程位宽过滤 x86 根目录与 `win-x86` host pack，避免同版本时误选 x86 `hostfxr.dll`（实测 `os error 193` 根因）。
 
 ### 8.2 批次 1（S-04/S-05/S-06：ABI 单一来源、core、gameplay 前置）
 

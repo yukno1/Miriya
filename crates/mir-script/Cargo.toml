@@ -3,3 +3,8 @@ name = "mir-script"
 version.workspace = true
 edition.workspace = true
 description = "Miriya C# scripting host"
+
+[dependencies]
+libloading = { workspace = true }
+netcorehost = { workspace = true, features = ["latest"] }
+thiserror = { workspace = true }

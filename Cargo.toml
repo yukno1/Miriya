@@ -35,6 +35,9 @@ image = "0.25"
 symphonia = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 anyhow = "1"
+# M8：C# 脚本宿主（hostfxr 托管依赖；不启用构建期下载特性）。
+netcorehost = { version = "0.23", default-features = false }
+libloading = "0.8"
 # M7：输入动作映射的键位重绑配置持久化（TOML）。
 toml = "0.8"
 # M12：编辑器 GPUI 后端（GPUI、GPUI Base、GPUI Component 与默认资源）。
